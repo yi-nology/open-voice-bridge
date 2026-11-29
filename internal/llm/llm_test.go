@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yi-nology/open-voice-bridge/internal/config"
 )
@@ -195,5 +197,310 @@ func TestProcessModeConcurrentKeepsEachMode(t *testing.T) {
 			t.Fatalf("request for %q carried system prompt of another mode:\n got %q\nwant %q",
 				c.text, got[c.text], want[c.mode])
 		}
+	}
+}
+
+func TestExpandHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, tc := range []struct{ in, want string }{
+		{"~/key", filepath.Join(home, "key")},
+		{"~/nested/dir/key", filepath.Join(home, "nested", "dir", "key")},
+		{"/abs/key", "/abs/key"},
+		{"~", "~"},
+		{"~user/key", "~user/key"},
+		{"", ""},
+	} {
+		if got := expandHome(tc.in); got != tc.want {
+			t.Fatalf("expandHome(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	t.Setenv("HOME", "")
+	if got := expandHome("~/key"); got != "~/key" {
+		t.Fatalf("expandHome with empty HOME = %q, want it unchanged", got)
+	}
+}
+
+func TestBuildReadsTildeKeyFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "llm.key"), []byte("tilde-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tilde-key" {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer server.Close()
+	processor, err := Build(config.LLMConfig{
+		Enabled:    true,
+		BaseURL:    server.URL + "/v1",
+		Model:      "m",
+		APIKeyFile: "~/llm.key",
+		Mode:       "cleanup",
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if _, err := processor.Process(context.Background(), "hi"); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+}
+
+func TestBuildKeyFileErrors(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(config.LLMConfig{
+		Enabled: true, BaseURL: "http://x", Model: "m", APIKeyFile: empty,
+	}); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("empty key file: err = %v", err)
+	}
+	if _, err := Build(config.LLMConfig{
+		Enabled: true, BaseURL: "http://x", Model: "m", APIKeyFile: filepath.Join(dir, "nope"),
+	}); err == nil || !strings.Contains(err.Error(), "read llm API key") {
+		t.Fatalf("missing key file: err = %v", err)
+	}
+}
+
+func TestBuildRequiresBaseURLAndModel(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(keyFile, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(config.LLMConfig{Enabled: true, Model: "m", APIKeyFile: keyFile}); err == nil ||
+		!strings.Contains(err.Error(), "base_url is required") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := Build(config.LLMConfig{Enabled: true, BaseURL: "http://x", APIKeyFile: keyFile}); err == nil ||
+		!strings.Contains(err.Error(), "model is required") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := NewOpenAI(OpenAIConfig{BaseURL: "://bad", Model: "m"}); err == nil {
+		t.Fatal("want an error for an unparseable base_url")
+	}
+}
+
+func TestDiagnoseDisabled(t *testing.T) {
+	got := Diagnose(config.LLMConfig{Enabled: false})
+	if len(got) != 1 || !got[0].OK || !strings.Contains(got[0].Detail, "disabled") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestDiagnoseMissingFields(t *testing.T) {
+	got := Diagnose(config.LLMConfig{Enabled: true})
+	failures := 0
+	for _, d := range got {
+		if !d.OK {
+			failures++
+		}
+	}
+	if failures != 2 {
+		t.Fatalf("want base_url and model failures, got %+v", got)
+	}
+}
+
+func TestDiagnoseKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "nope")
+	if got := Diagnose(config.LLMConfig{Enabled: true, BaseURL: "http://x", Model: "m", APIKeyFile: missing}); len(got) != 1 ||
+		got[0].OK || !strings.Contains(got[0].Detail, missing) {
+		t.Fatalf("missing key file: got %+v", got)
+	}
+
+	loose := filepath.Join(dir, "loose")
+	if err := os.WriteFile(loose, []byte("k"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Diagnose(config.LLMConfig{Enabled: true, BaseURL: "http://x", Model: "m", APIKeyFile: loose}); len(got) != 1 ||
+		!got[0].OK || !strings.Contains(got[0].Detail, "chmod 600") {
+		t.Fatalf("loose perms: got %+v", got)
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	tidy := filepath.Join(home, "llm.key")
+	if err := os.WriteFile(tidy, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := Diagnose(config.LLMConfig{Enabled: true, BaseURL: "http://x", Model: "m", APIKeyFile: "~/llm.key"}); len(got) != 1 ||
+		!got[0].OK || !strings.Contains(got[0].Detail, tidy) {
+		t.Fatalf("tilde key file: got %+v", got)
+	}
+
+	if got := Diagnose(config.LLMConfig{Enabled: true, BaseURL: "http://x", Model: "m"}); len(got) != 1 ||
+		!got[0].OK || !strings.Contains(got[0].Detail, "no API key file") {
+		t.Fatalf("no key file: got %+v", got)
+	}
+}
+
+func TestDecodeContent(t *testing.T) {
+	for _, tc := range []struct{ name, raw, want string }{
+		{"string", `"hello"`, "hello"},
+		{"parts", `[{"text":"你"},{"text":"好"}]`, "你好"},
+		{"null", `null`, ""},
+		{"absent", ``, ""},
+		{"garbage", `{"x":1}`, ""},
+	} {
+		if got := decodeContent(json.RawMessage(tc.raw)); got != tc.want {
+			t.Fatalf("%s: decodeContent(%s) = %q, want %q", tc.name, tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestSystemPrompt(t *testing.T) {
+	if got := systemPrompt("cleanup", "custom"); got != "custom" {
+		t.Fatalf("custom prompt overridden: %q", got)
+	}
+	cleanup := systemPrompt("cleanup", "")
+	format := systemPrompt("format", "")
+	translate := systemPrompt("translate", "")
+	if cleanup == format || cleanup == translate || format == translate {
+		t.Fatalf("modes share a prompt:\ncleanup %q\nformat %q\ntranslate %q", cleanup, format, translate)
+	}
+	if got := systemPrompt("unknown", ""); got != cleanup {
+		t.Fatalf("unknown mode should fall back to cleanup, got %q", got)
+	}
+}
+
+func TestRequestShape(t *testing.T) {
+	var body struct {
+		Model       string  `json:"model"`
+		Temperature float64 `json:"temperature"`
+		MaxTokens   int     `json:"max_tokens"`
+		Messages    []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer server.Close()
+	processor, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "shape-model", Mode: "cleanup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := processor.Process(context.Background(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if body.Model != "shape-model" || body.Temperature != 0.2 || body.MaxTokens != 1024 {
+		t.Fatalf("shape = %+v", body)
+	}
+	if len(body.Messages) != 2 || body.Messages[0].Role != "system" || body.Messages[1].Role != "user" ||
+		body.Messages[1].Content != "hello" {
+		t.Fatalf("messages = %+v", body.Messages)
+	}
+}
+
+func TestOpenAIEmptyResponses(t *testing.T) {
+	for _, tc := range []struct{ name, payload, wantErr string }{
+		{"no choices", `{"choices":[]}`, "no choices"},
+		{"empty text", `{"choices":[{"message":{"content":""}}]}`, "empty text"},
+		{"blank text", `{"choices":[{"message":{"content":"   "}}]}`, "empty text"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(tc.payload))
+		}))
+		processor, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m"})
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		_, err = processor.Process(context.Background(), "hello")
+		server.Close()
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Fatalf("%s: err = %v, want it to mention %q", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestProcessEmptyTextSkipsRequest(t *testing.T) {
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer server.Close()
+	processor, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"", "   ", "\n\t"} {
+		out, err := processor.Process(context.Background(), text)
+		if err != nil || out != "" {
+			t.Fatalf("Process(%q) = %q, %v", text, out, err)
+		}
+	}
+	if atomic.LoadInt32(&hits) != 0 {
+		t.Fatalf("empty text still dialed the provider: %d hits", hits)
+	}
+}
+
+func TestProcessTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"late"}}]}`))
+	}))
+	defer server.Close()
+	processor, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", Timeout: 20 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := processor.Process(context.Background(), "hello"); err == nil {
+		t.Fatal("want a timeout error")
+	}
+}
+
+func TestProcessModeEmptyFallsBackToConfigured(t *testing.T) {
+	var sys string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		for _, m := range body.Messages {
+			if m.Role == "system" {
+				sys = m.Content
+			}
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer server.Close()
+	processor, err := NewOpenAI(OpenAIConfig{BaseURL: server.URL, Model: "m", Mode: "format"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := processor.ProcessMode(context.Background(), "hi", "  "); err != nil {
+		t.Fatal(err)
+	}
+	if sys != systemPrompt("format", "") {
+		t.Fatalf("system prompt = %q, want the configured mode's", sys)
+	}
+}
+
+func TestNameAndClose(t *testing.T) {
+	processor, err := NewOpenAI(OpenAIConfig{BaseURL: "http://127.0.0.1:1", Model: "some-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := processor.Name(); got != "llm some-model" {
+		t.Fatalf("Name() = %q", got)
+	}
+	if err := processor.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
 }
