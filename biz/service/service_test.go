@@ -337,26 +337,55 @@ func TestLLMConfigService(t *testing.T) {
 
 func TestSaveLLMKey(t *testing.T) {
 	svc, _, _, path := newTestService(t)
+	// The UI flow saves the config first. Without a configured key path
+	// SaveLLMKey falls back to ~/.config/xiaoyao/llm.key (next test) — this
+	// test used to clobber the developer's real key file.
+	keyFile := filepath.Join(t.TempDir(), "llm.key")
+	next := config.LLMConfig{Enabled: false, Provider: "custom", Mode: "cleanup", TimeoutSeconds: 20, APIKeyFile: keyFile}
+	if err := svc.UpdateLLMConfig(context.Background(), next); err != nil {
+		t.Fatalf("UpdateLLMConfig: %v", err)
+	}
 	if err := svc.SaveLLMKey(context.Background(), "sk-test\n"); err != nil {
 		t.Fatalf("SaveLLMKey: %v", err)
 	}
-	loaded, err := config.Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if loaded.LLM.APIKeyFile == "" {
-		t.Fatal("api key path not saved")
-	}
-	info, err := os.Stat(loaded.LLM.APIKeyFile)
+	info, err := os.Stat(keyFile)
 	if err != nil {
 		t.Fatalf("stat key: %v", err)
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("key perm = %o", info.Mode().Perm())
 	}
-	data, err := os.ReadFile(loaded.LLM.APIKeyFile)
+	data, err := os.ReadFile(keyFile)
 	if err != nil || string(data) != "sk-test\n" {
 		t.Fatalf("key = %q err=%v", data, err)
+	}
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.LLM.APIKeyFile != keyFile {
+		t.Fatalf("api key path = %q, want %q", loaded.LLM.APIKeyFile, keyFile)
+	}
+}
+
+func TestSaveLLMKeyDefaultPathStaysUnderHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	svc, _, _, path := newTestService(t)
+	if err := svc.SaveLLMKey(context.Background(), "sk-test\n"); err != nil {
+		t.Fatalf("SaveLLMKey: %v", err)
+	}
+	want := filepath.Join(home, ".config", "xiaoyao", "llm.key")
+	data, err := os.ReadFile(want)
+	if err != nil || string(data) != "sk-test\n" {
+		t.Fatalf("key at %s = %q err=%v", want, data, err)
+	}
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.LLM.APIKeyFile != want {
+		t.Fatalf("api key path = %q, want %q", loaded.LLM.APIKeyFile, want)
 	}
 }
 
