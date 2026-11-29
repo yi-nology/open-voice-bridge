@@ -1,5 +1,7 @@
 # build output and local artifacts
 /bin/
+# the intro film is a Remotion render (same bytes as promo-video/out, same policy)
+/promo/assets/intro.mp4
 # local scratch probes run by hand, not shipped
 /cmd/tmpe2e/
 /open-voice-bridge
