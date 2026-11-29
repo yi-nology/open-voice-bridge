@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -363,23 +364,33 @@ func TestSystemPrompt(t *testing.T) {
 	if cleanup == format || cleanup == translate || format == translate {
 		t.Fatalf("modes share a prompt:\ncleanup %q\nformat %q\ntranslate %q", cleanup, format, translate)
 	}
+	if !strings.Contains(translate, "填充词") {
+		t.Fatalf("translate should drop the filler words, got %q", translate)
+	}
 	if got := systemPrompt("unknown", ""); got != cleanup {
 		t.Fatalf("unknown mode should fall back to cleanup, got %q", got)
 	}
 }
 
 func TestRequestShape(t *testing.T) {
+	var raw map[string]any
 	var body struct {
 		Model       string  `json:"model"`
 		Temperature float64 `json:"temperature"`
-		MaxTokens   int     `json:"max_tokens"`
 		Messages    []struct {
 			Role    string `json:"role"`
 			Content string `json:"content"`
 		} `json:"messages"`
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			t.Error(err)
+		}
+		if err := json.Unmarshal(data, &body); err != nil {
 			t.Error(err)
 		}
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
@@ -392,8 +403,13 @@ func TestRequestShape(t *testing.T) {
 	if _, err := processor.Process(context.Background(), "hello"); err != nil {
 		t.Fatal(err)
 	}
-	if body.Model != "shape-model" || body.Temperature != 0.2 || body.MaxTokens != 1024 {
+	if body.Model != "shape-model" || body.Temperature != 0.2 {
 		t.Fatalf("shape = %+v", body)
+	}
+	// A reasoning model bills its thinking against max_tokens; the cap on the
+	// wire is what used to cut rewrite tails mid-sentence.
+	if _, onWire := raw["max_tokens"]; onWire {
+		t.Fatalf("max_tokens is back on the wire: %v", raw["max_tokens"])
 	}
 	if len(body.Messages) != 2 || body.Messages[0].Role != "system" || body.Messages[1].Role != "user" ||
 		body.Messages[1].Content != "hello" {

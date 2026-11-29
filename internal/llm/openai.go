@@ -26,10 +26,12 @@ type OpenAIConfig struct {
 
 // The chat-completions request body (OpenAI-compatible providers). Typed so a
 // renamed key is a compile error; the shape is the provider's wire, unchanged.
+// No max_tokens: reasoning models bill their thinking against it, which left
+// the visible budget ragged and cut rewrite tails mid-sentence. The provider's
+// own default ceiling applies instead.
 type chatRequest struct {
 	Model       string        `json:"model"`
 	Temperature float64       `json:"temperature"`
-	MaxTokens   int           `json:"max_tokens"`
 	Messages    []chatMessage `json:"messages"`
 }
 
@@ -91,7 +93,6 @@ func (o *OpenAI) processWithMode(ctx context.Context, text, mode string) (string
 	payload := chatRequest{
 		Model:       o.cfg.Model,
 		Temperature: 0.2,
-		MaxTokens:   1024,
 		Messages: []chatMessage{
 			{Role: "system", Content: systemPrompt(mode, o.cfg.Prompt)},
 			{Role: "user", Content: text},
@@ -154,7 +155,7 @@ func systemPrompt(mode, custom string) string {
 	case "format":
 		return base + " 把内容整理成清晰的段落，保留原意和语言。"
 	case "translate":
-		return base + " 把内容翻译成英文，只输出译文。"
+		return base + " 把内容翻译成英文，去掉“嗯、呃、那个”等口语填充词，只输出译文。"
 	default:
 		return base + " 去掉“嗯、呃、那个”等口语填充词，补全标点，修正明显的同音错字，保持原意和原语言。"
 	}
