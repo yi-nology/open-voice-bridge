@@ -4,6 +4,7 @@ package llm
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -33,7 +34,7 @@ func Build(cfg config.LLMConfig) (Processor, error) {
 	}
 	key := ""
 	if path := strings.TrimSpace(cfg.APIKeyFile); path != "" {
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(expandHome(path))
 		if err != nil {
 			return nil, oeerrors.Wrap(err, "read llm API key")
 		}
@@ -70,6 +71,7 @@ func Diagnose(cfg config.LLMConfig) []Diagnostic {
 		out = append(out, Diagnostic{OK: false, Detail: "model is empty"})
 	}
 	if path := strings.TrimSpace(cfg.APIKeyFile); path != "" {
+		path = expandHome(path)
 		info, err := os.Stat(path)
 		if err != nil {
 			out = append(out, Diagnostic{OK: false, Detail: "API key file: " + err.Error()})
@@ -85,4 +87,14 @@ func Diagnose(cfg config.LLMConfig) []Diagnostic {
 		out = append(out, Diagnostic{OK: true, Detail: "config looks valid"})
 	}
 	return out
+}
+
+func expandHome(path string) string {
+	if strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
 }
