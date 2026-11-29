@@ -245,3 +245,105 @@ func TestExpandHome(t *testing.T) {
 		}
 	}
 }
+
+// llmConfig writes a healthy transcription chain plus the given llm section,
+// so the report's llm lines are what is under test.
+func llmConfig(t *testing.T, llm config.LLMConfig) string {
+	t.Helper()
+	asrKey := filepath.Join(t.TempDir(), "asr.key")
+	if err := os.WriteFile(asrKey, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := mimoConfig(t, asrKey)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	cfg.LLM = llm
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	return path
+}
+
+// Unlike a missing ASR key, an llm gap must warn and keep the exit code at
+// zero: post-processing is optional and the agent runs without it. The CLI
+// used to say nothing about the llm section at all.
+func TestRunWarnsWhenTheLLMKeyIsMissing(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "absent.key")
+	path := llmConfig(t, config.LLMConfig{
+		Enabled: true, Provider: "custom",
+		BaseURL: "https://example.test/v1", Model: "test-model",
+		APIKeyFile: absent, Mode: "cleanup", TimeoutSeconds: 5,
+	})
+	var out bytes.Buffer
+	if code := Run(path, quietLogger(), &out); code != 0 {
+		t.Fatalf("exit = %d, want 0 (llm is not core)\n%s", code, out.String())
+	}
+	report := out.String()
+	for _, want := range []string{"WARN: llm: API key file:", absent, "edit the llm section in " + path} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report missing %q\n%s", want, report)
+		}
+	}
+}
+
+func TestRunReportsAHealthyLLMSection(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "llm.key")
+	if err := os.WriteFile(keyFile, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := llmConfig(t, config.LLMConfig{
+		Enabled: true, Provider: "custom",
+		BaseURL: "https://example.test/v1", Model: "test-model",
+		APIKeyFile: keyFile, Mode: "cleanup", TimeoutSeconds: 5,
+	})
+	var out bytes.Buffer
+	if code := Run(path, quietLogger(), &out); code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, out.String())
+	}
+	report := out.String()
+	for _, want := range []string{
+		"ok: llm: test-model via https://example.test/v1",
+		"ok: llm: API key: " + keyFile,
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report missing %q\n%s", want, report)
+		}
+	}
+	if strings.Contains(report, "WARN: llm") {
+		t.Errorf("healthy llm section warned\n%s", report)
+	}
+}
+
+func TestRunWarnsOnAGroupReadableLLMKey(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "llm.key")
+	if err := os.WriteFile(keyFile, []byte("k"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := llmConfig(t, config.LLMConfig{
+		Enabled: true, Provider: "custom",
+		BaseURL: "https://example.test/v1", Model: "test-model",
+		APIKeyFile: keyFile, Mode: "cleanup", TimeoutSeconds: 5,
+	})
+	var out bytes.Buffer
+	if code := Run(path, quietLogger(), &out); code != 0 {
+		t.Fatalf("exit = %d, want 0 (llm is not core)\n%s", code, out.String())
+	}
+	report := out.String()
+	for _, want := range []string{"WARN: llm API key is readable by group/other", "chmod 600 " + keyFile} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report missing %q\n%s", want, report)
+		}
+	}
+}
+
+func TestRunReportsDisabledLLM(t *testing.T) {
+	var out bytes.Buffer
+	if code := Run(llmConfig(t, config.LLMConfig{Enabled: false}), quietLogger(), &out); code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "ok: llm: post-processing disabled") {
+		t.Fatalf("report missing the disabled line\n%s", out.String())
+	}
+}

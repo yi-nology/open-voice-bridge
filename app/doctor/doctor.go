@@ -1,7 +1,7 @@
 // Package doctor reports whether this host can run the agent: the config
-// document, the ASR provider chain, the key files and the platform
-// prerequisites. It only reads and prints — it never writes the config and
-// never starts a subsystem.
+// document, the ASR provider chain, the optional LLM rewrite, the key files
+// and the platform prerequisites. It only reads and prints — it never writes
+// the config and never starts a subsystem.
 //
 // The exit code follows the same yardstick as /readyz: non-zero means the core
 // transcription chain is broken. Everything else is a warning carrying the
@@ -40,6 +40,7 @@ func Run(configPath string, logger logx.Logger, stdout io.Writer) int {
 
 	checks := addressCheck(cfg)
 	checks = append(checks, asrChecks(cfg, configPath)...)
+	checks = append(checks, llmChecks(cfg, configPath)...)
 	checks = append(checks, configChecks(cfg, configPath)...)
 	checks = append(checks, hostChecks(cfg)...)
 	if report(stdout, checks) > 0 {
