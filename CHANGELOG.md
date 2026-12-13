@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 — 2026-12-13
+
+- Fixed: the Go toolchain floor moves to 1.27.5 — the Vuln check job on main
+  was red because GO-2026-7052 (net/http/internal/http2: excessive CPU
+  consumption in ReverseProxy when forwarding many trailers) and the rest of
+  that batch are fixed in go1.27.5. This repo pins its toolchain through
+  `go-version-file: go.mod`, so the go directive is the knob: 1.27.4 → 1.27.5
+  (same minor, patch level — not a minor bump). Consumers of this module
+  therefore need Go >= 1.27.5.
 
 - Internal: the oekit family takes the next train (pkg 0.51→0.61,
   middleware 0.19→0.23, hertz 0.12→0.14, concurrency 0.38→0.40,
