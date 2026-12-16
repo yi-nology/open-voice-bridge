@@ -36,9 +36,16 @@ func (a *Agent) SeqAction(slot int) (remap.AgentAction, bool) {
 type SeqActionWatcher struct {
 	watcher keys.F24Watcher
 	lookup  func(int) (remap.AgentAction, bool)
-	// pasteText/launch are injectable for tests; defaults hit the desktop.
+	// pasteText/launch/freefall are injectable for tests; defaults hit the desktop.
 	pasteText func(context.Context, string) error
 	launch    func(context.Context, string) error
+	freefall  func(context.Context, string) error
+}
+
+// SetFreefallHandler installs the callback for deferred `freefall(...)` steps
+// in keymap `seq(...)` actions (start/stop/toggle/clear).
+func (w *SeqActionWatcher) SetFreefallHandler(fn func(context.Context, string) error) {
+	w.freefall = fn
 }
 
 func NewSeqActionWatcher(watcher keys.F24Watcher, lookup func(int) (remap.AgentAction, bool)) *SeqActionWatcher {
@@ -87,6 +94,16 @@ func (w *SeqActionWatcher) execute(ctx context.Context, action remap.AgentAction
 			return
 		}
 		log.Info("seq open step done", "slot", slot, "app", action.Arg)
+	case "freefall":
+		if w.freefall == nil {
+			log.Warn("seq freefall step skipped: freefall handler not configured", "slot", slot, "mode", action.Arg)
+			return
+		}
+		if err := w.freefall(ctx, action.Arg); err != nil {
+			log.Warn("seq freefall step failed", "slot", slot, "mode", action.Arg, "err", err)
+			return
+		}
+		log.Info("seq freefall step done", "slot", slot, "mode", action.Arg)
 	default:
 		log.Debug("unknown deferred seq action", "slot", slot, "kind", action.Kind)
 	}

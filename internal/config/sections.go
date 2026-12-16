@@ -155,6 +155,13 @@ type AppRewriteRule struct {
 	Mode  string `json:"mode"`
 }
 
+// AppDictRule selects a dictionary override profile by focused window class
+// (per-app dictionary parity): first substring match wins.
+type AppDictRule struct {
+	Class      string        `json:"class"`
+	Dictionary []Replacement `json:"dictionary"`
+}
+
 type TextConfig struct {
 	Dictionary []Replacement `json:"dictionary"`
 	Snippets   []Snippet     `json:"snippets"`
@@ -164,6 +171,7 @@ type TextConfig struct {
 	// same words stay literal dictation.
 	CommandsEnabled bool              `json:"commands_enabled"`
 	Commands        map[string]string `json:"commands,omitempty"`
+	AppDictRules    []AppDictRule     `json:"app_dict_rules,omitempty"`
 }
 
 // DefaultKeymap is the coding profile's starting point. The action vocabulary

@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -36,6 +39,11 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 }
 
 func (c *Client) Call(ctx context.Context, payload core.HelperRequest) (core.HelperResponse, error) {
+	if runtime.GOOS == "windows" && payload.Cmd == "status" {
+		if resp, ok := readWindowsHelperStatus(); ok {
+			return resp, nil
+		}
+	}
 	conn, err := c.dial(ctx)
 	if err != nil {
 		return core.HelperResponse{}, err
@@ -60,6 +68,22 @@ func (c *Client) Call(ctx context.Context, payload core.HelperRequest) (core.Hel
 		return core.HelperResponse{}, oeerrors.Wrap(err, "decode helper response")
 	}
 	return response, nil
+}
+
+func readWindowsHelperStatus() (core.HelperResponse, bool) {
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		return core.HelperResponse{}, false
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "xiaoyao", "windows-helper-status.json"))
+	if err != nil {
+		return core.HelperResponse{}, false
+	}
+	var resp core.HelperResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return core.HelperResponse{}, false
+	}
+	return resp, true
 }
 
 // Inject forwards a whitelisted logical key press/release to the root remapper.

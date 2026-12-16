@@ -61,6 +61,8 @@ func readConfig(path string) (Config, loadState, error) {
 	cfg.normalizeText()
 	cfg.normalizeKeymap()
 	cfg.normalizePhone()
+	cfg.normalizeFreefall()
+	cfg.normalizeATVV()
 	cfg.normalizeDevices()
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {

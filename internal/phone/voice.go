@@ -44,6 +44,7 @@ func (s *Server) handleStart(ctx context.Context, active *activeConn, msg contro
 		return
 	}
 	active.buffer.reset()
+	active.source.setTarget(msg.Target)
 	active.source.setSpeaking(true)
 	active.send(ctx, listeningBody{Type: "listening", Active: true})
 }
@@ -92,6 +93,7 @@ func (s *Server) finishUtterance(ctx context.Context, active *activeConn, trunca
 		return
 	}
 	samples := active.buffer.take()
+	target := active.source.takeTarget()
 	active.source.setSpeaking(false)
 	if s.hub != nil {
 		s.hub.ReleaseAudio(active.deviceID)
@@ -102,6 +104,7 @@ func (s *Server) finishUtterance(ctx context.Context, active *activeConn, trunca
 		samples:   samples,
 		meta:      utteranceMeta(active),
 		truncated: truncated,
+		target:    target,
 		notify:    active,
 	}) {
 		active.send(ctx, errorFrame("busy", "still catching up on earlier speech"))
@@ -128,6 +131,7 @@ func (s *Server) runTranscriptionQueue() {
 func (s *Server) processUtterance(ctx context.Context, job utteranceJob) {
 	meta := job.meta
 	meta.Truncated = job.truncated
+	meta.Target = job.target
 	result, ok := s.transcriber.TranscribeUtterance(ctx, job.samples, meta)
 	if job.notify == nil {
 		return

@@ -28,17 +28,20 @@ type UsageSink interface {
 // and the desktop's live event feed. It is the only place a transcript becomes
 // history, so the privacy rules for each stream live here.
 type Events struct {
-	Transcripts      <-chan speech.Transcript
-	Microphone       <-chan input.AudioState
-	Phrases          <-chan agent.PhraseEvent
-	Pickers          <-chan agent.PickerEvent
-	Sources          func() []input.Status
-	History          HistorySink
-	Usage            UsageSink
-	Publish          func(core.SSEEvent)
-	TranscriptsTotal prometheus.Counter
-	ASRLatency       prometheus.Histogram
-	Logger           logx.Logger
+	Transcripts       <-chan speech.Transcript
+	Microphone        <-chan input.AudioState
+	Phrases           <-chan agent.PhraseEvent
+	Pickers           <-chan agent.PickerEvent
+	Freefalls         <-chan core.FreefallEvent
+	BroadcastFreefall func(context.Context, core.FreefallEvent)
+	BroadcastPicker   func(context.Context, string)
+	Sources           func() []input.Status
+	History           HistorySink
+	Usage             UsageSink
+	Publish           func(core.SSEEvent)
+	TranscriptsTotal  prometheus.Counter
+	ASRLatency        prometheus.Histogram
+	Logger            logx.Logger
 }
 
 // Run consumes until ctx ends.
@@ -65,6 +68,11 @@ func (e Events) Run(ctx context.Context) {
 					Source: transcript.Source,
 					At:     transcript.At.Format(time.RFC3339),
 				})
+				continue
+			}
+			if transcript.Freefall {
+				// Routed to the external Freefall CLI; live feedback travels via
+				// FreefallEvent, never polluting normal dictation history.
 				continue
 			}
 			e.TranscriptsTotal.Inc()
@@ -103,10 +111,17 @@ func (e Events) Run(ctx context.Context) {
 				At:         transcript.At.Format(time.RFC3339),
 			})
 		case picker := <-e.Pickers:
+			at := picker.At.Format(time.RFC3339)
 			e.Publish(core.PhrasePickerEvent{
 				Event: "phrase_picker",
-				At:    picker.At.Format(time.RFC3339),
+				At:    at,
 			})
+			if e.BroadcastPicker != nil {
+				e.BroadcastPicker(ctx, at)
+			}
+			if e.BroadcastFreefall != nil {
+				// no-op; phrase picker uses its own optional callback below
+			}
 		case state := <-e.Microphone:
 			active, source, name := SpeakingLabel(state, e.Sources())
 			e.Publish(core.ListeningEvent{
@@ -126,6 +141,11 @@ func (e Events) Run(ctx context.Context) {
 				Text:  phrase.Text,
 				At:    phrase.At.Format(time.RFC3339),
 			})
+		case ff := <-e.Freefalls:
+			e.Publish(ff)
+			if e.BroadcastFreefall != nil {
+				e.BroadcastFreefall(ctx, ff)
+			}
 		}
 	}
 }

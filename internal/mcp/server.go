@@ -232,6 +232,27 @@ func toolSpecs() []toolSpec {
 			Description: "Cumulative dictation statistics: utterance count, characters, speech time, longest single dictation and per-day totals. Counts only, never content.",
 			InputSchema: toolSchema{Type: "object", Properties: map[string]toolSchemaProp{}},
 		},
+		{
+			Name:        "list_transcript_sources",
+			Description: "List input sources present in local dictation history with record counts and earliest/latest timestamps. Never returns transcript text.",
+			InputSchema: toolSchema{Type: "object", Properties: map[string]toolSchemaProp{}},
+		},
+		{
+			Name:        "query_transcripts",
+			Description: "Query local dictation history with optional time range, source filter, ascending/descending order, and cursor pagination.",
+			InputSchema: toolSchema{
+				Type: "object",
+				Properties: map[string]toolSchemaProp{
+					"q":                   {Type: "string", Description: "optional case-insensitive substring filter"},
+					"source":              {Type: "string", Description: "optional source filter (e.g. remote, phone) or source_name"},
+					"started_at_or_after": {Type: "string", Description: "optional RFC3339 lower bound (inclusive)"},
+					"ended_at_before":     {Type: "string", Description: "optional RFC3339 upper bound (exclusive)"},
+					"order":               {Type: "string", Description: "descending (default) or ascending"},
+					"limit":               {Type: "number", Description: "max entries (1..500), default 20"},
+					"cursor":              {Type: "string", Description: "opaque next_cursor from a previous page"},
+				},
+			},
+		},
 	}
 }
 
@@ -256,6 +277,29 @@ func (s *Server) callTool(ctx context.Context, msg rpcMessage) any {
 		})
 	case "usage_stats":
 		payload, err = s.fetch(ctx, "/api/agent/stats", nil)
+	case "list_transcript_sources":
+		payload, err = s.fetch(ctx, "/api/agent/sources", nil)
+	case "query_transcripts":
+		vals := url.Values{"limit": {limitArg(args)}}
+		if q, _ := args["q"].(string); strings.TrimSpace(q) != "" {
+			vals.Set("q", strings.TrimSpace(q))
+		}
+		if src, _ := args["source"].(string); strings.TrimSpace(src) != "" {
+			vals.Set("source", strings.TrimSpace(src))
+		}
+		if after, _ := args["started_at_or_after"].(string); strings.TrimSpace(after) != "" {
+			vals.Set("started_at_or_after", strings.TrimSpace(after))
+		}
+		if before, _ := args["ended_at_before"].(string); strings.TrimSpace(before) != "" {
+			vals.Set("ended_at_before", strings.TrimSpace(before))
+		}
+		if order, _ := args["order"].(string); strings.TrimSpace(order) != "" {
+			vals.Set("order", strings.TrimSpace(order))
+		}
+		if cursor, _ := args["cursor"].(string); strings.TrimSpace(cursor) != "" {
+			vals.Set("cursor", strings.TrimSpace(cursor))
+		}
+		payload, err = s.fetch(ctx, "/api/agent/history", vals)
 	default:
 		return toolError(msg.ID, "unknown tool: "+name)
 	}

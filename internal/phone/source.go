@@ -19,6 +19,7 @@ type Source struct {
 	mu        sync.Mutex
 	connected bool
 	speaking  bool
+	target    string
 	lastSeen  time.Time
 	onPreempt func() // set by the server; delivers the partial + notice (I1)
 }
@@ -68,6 +69,20 @@ func (s *Source) setSpeaking(active bool) {
 		s.lastSeen = time.Now()
 	}
 	s.mu.Unlock()
+}
+
+func (s *Source) setTarget(target string) {
+	s.mu.Lock()
+	s.target = target
+	s.mu.Unlock()
+}
+
+func (s *Source) takeTarget() string {
+	s.mu.Lock()
+	target := s.target
+	s.target = ""
+	s.mu.Unlock()
+	return target
 }
 
 func (s *Source) disconnect() {

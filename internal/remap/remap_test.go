@@ -212,3 +212,21 @@ func TestRewriteAgentActionsIsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+func TestSeqFreefallAction(t *testing.T) {
+	if err := Validate(map[string]string{"home": "seq(freefall(toggle))"}); err != nil {
+		t.Fatalf("Validate failed for freefall(toggle): %v", err)
+	}
+	if err := Validate(map[string]string{"home": "seq(freefall(invalid))"}); err == nil {
+		t.Fatal("expected invalid freefall mode to be rejected")
+	}
+	rewritten, actions := RewriteAgentActions(map[string]string{
+		"home": "seq(freefall(toggle))",
+	})
+	if rewritten["home"] != "seq(agent(0))" {
+		t.Fatalf("rewritten = %q, want seq(agent(0))", rewritten["home"])
+	}
+	if actions[0].Kind != "freefall" || actions[0].Arg != "toggle" {
+		t.Fatalf("actions[0] = %+v, want freefall/toggle", actions[0])
+	}
+}

@@ -33,6 +33,8 @@ func LintUnknown(data []byte) []string {
 		{"llm", LLMConfig{}},
 		{"text", TextConfig{}},
 		{"keymap", KeymapConfig{}},
+		{"freefall", FreefallConfig{}},
+		{"atvv", ATVVConfig{}},
 	}
 	for _, section := range sections {
 		raw, ok := top[section.name]

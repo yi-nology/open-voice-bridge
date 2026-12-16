@@ -16,7 +16,11 @@ GET  /api/diagnostics
 GET  /api/permissions
 GET  /api/agent/verify
 GET  /api/agent/history
+GET  /api/agent/sources
 GET  /api/agent/stats
+GET  /api/keymap/sayall/presets
+POST /api/keymap/sayall/import
+GET  /api/keymap/sayall/export
 GET  /api/mcp/tokens
 POST /api/mcp/tokens
 POST /api/mcp/tokens/revoke
@@ -29,6 +33,7 @@ GET  /api/phone/devices
 POST /api/phone/revoke
 GET  /api/text/commands
 POST /api/text/commands
+POST /api/text/snippets/import-sayall
 POST /api/phrases/paste
 GET  /api/llm/app-rules
 POST /api/llm/app-rules
@@ -41,5 +46,12 @@ POST /api/wake
 GET  /api/lookback
 POST /api/lookback
 POST /api/lookback/recover
+GET  /api/freefall
+POST /api/freefall/config
+POST /api/freefall/send
+POST /api/freefall/stop
+POST /api/freefall/clear
+POST /api/freefall/overlay
+POST /api/freefall/check
 GET  /api/history/policy
 POST /api/history/policy

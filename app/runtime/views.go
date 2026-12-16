@@ -76,9 +76,13 @@ func BuildStatus(ctx context.Context, in service.ViewInputs) core.StatusView {
 		view.LastAt = agentStatus.LastAt.Format(time.RFC3339)
 	}
 	home, _ := os.UserHomeDir()
-	_, agentErr := os.Stat(filepath.Join(home, ".config", "systemd", "user", "default.target.wants", "xiaoyao.service"))
+	if runtime.GOOS == "windows" {
+		view.AgentAutostart = windowsAutostartEnabled()
+	} else {
+		_, agentErr := os.Stat(filepath.Join(home, ".config", "systemd", "user", "default.target.wants", "xiaoyao.service"))
+		view.AgentAutostart = agentErr == nil
+	}
 	_, remapErr := os.Stat("/etc/systemd/system/multi-user.target.wants/xiaoyao-remap.service")
-	view.AgentAutostart = agentErr == nil
 	view.RemapAutostart = remapErr == nil
 	return view
 }

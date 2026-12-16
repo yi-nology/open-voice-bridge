@@ -21,6 +21,11 @@
     carryLen: 0,
     micAvailable: false,
     allowPower: false,
+    freefallEnabled: false,
+    freefallRunning: false,
+    freefallReady: false,
+    phrases: [],
+    phrasesOpen: false,
     maxAudioSeconds: 30,
     limitTimer: 0,
     limitWarned: false,
@@ -132,17 +137,45 @@
       case 'ready':
         state.micAvailable = !!frame.mic_available;
         state.allowPower = frame.allow_power === true;
+        state.freefallEnabled = frame.freefall_enabled === true;
+        state.freefallRunning = frame.freefall_running === true;
         state.maxAudioSeconds = frame.max_audio_seconds || 30;
         $('talk').hidden = !state.micAvailable;
         const talkNote = $('talk-note');
         if (talkNote) talkNote.hidden = state.micAvailable;
+        renderFreefallState();
         setKeysEnabled(true);
         setStatus('已连接 · ' + (frame.name || ''), 'good');
         break;
+      case 'freefall':
+        state.freefallRunning = frame.running === true;
+        state.freefallReady = frame.ready === true;
+        if (frame.kind === 'reply' && frame.text) {
+          const replyEl = $('freefall-reply');
+          if (replyEl) {
+            replyEl.textContent = frame.text;
+            replyEl.hidden = false;
+          }
+        } else if (frame.kind === 'clear') {
+          const replyEl = $('freefall-reply');
+          if (replyEl) { replyEl.textContent = ''; replyEl.hidden = true; }
+        } else if (frame.kind === 'error') {
+          toast(frame.detail || frame.text || 'AI 助手错误');
+        }
+        renderFreefallState();
+        break;
       case 'listening':
         $('talk').classList.toggle('recording', frame.active === true);
+        $('ff-talk').classList.toggle('recording', frame.active === true);
         if (frame.active) startLimitWatch();
         else stopLimitWatch();
+        break;
+      case 'phrase_picker':
+        openPhrasesSheet();
+        break;
+      case 'phrase_ack':
+        toast('已上屏常用语 ' + frame.slot);
+        closePhrasesSheet();
         break;
       case 'transcript':
         renderTranscript(frame);
@@ -194,9 +227,78 @@
     state.heartbeat = 0;
   }
 
+  async function fetchPhrases() {
+    if (!state.token) return [];
+    try {
+      const res = await fetch('/api/phone/phrases', {
+        headers: { Authorization: 'Bearer ' + state.token },
+      });
+      if (!res.ok) return [];
+      const body = await res.json();
+      state.phrases = Array.isArray(body.phrases) ? body.phrases : [];
+      renderPhrasesList();
+      return state.phrases;
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function renderPhrasesList() {
+    const list = $('phrases-list');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!state.phrases.length) {
+      const empty = document.createElement('p');
+      empty.className = 'sub';
+      empty.textContent = '桌面端还没有配置常用语，可在「词典短语」页点「导入 SayAll 12 条常用语」。';
+      list.appendChild(empty);
+      return;
+    }
+    for (const item of state.phrases) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.style.textAlign = 'left';
+      btn.textContent = item.slot + '. ' + (item.trigger || item.text) + ' — ' + item.text;
+      btn.addEventListener('click', () => sendPhrase(item.slot));
+      list.appendChild(btn);
+    }
+  }
+
+  function openPhrasesSheet() {
+    state.phrasesOpen = true;
+    const sheet = $('phrases-sheet');
+    if (sheet) sheet.hidden = false;
+    fetchPhrases();
+  }
+
+  function closePhrasesSheet() {
+    state.phrasesOpen = false;
+    const sheet = $('phrases-sheet');
+    if (sheet) sheet.hidden = true;
+  }
+
+  function sendPhrase(slot) {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) { toast('未连接'); return; }
+    state.ws.send(JSON.stringify({ type: 'phrase', slot }));
+  }
+
+  // SayAll 5-key layout inside the phone phrase picker: OK=1, Left=2, Up=3, Right=4, Down=5.
+  const DPAD_PHRASE_SLOT = { enter: 1, left: 2, up: 3, right: 4, down: 5 };
+  function handleSheetKey(key, value) {
+    if (!state.phrasesOpen || value !== 1) return false;
+    if (key === 'back') { closePhrasesSheet(); return true; }
+    const slot = DPAD_PHRASE_SLOT[key];
+    if (slot && slot <= state.phrases.length) {
+      sendPhrase(slot);
+      return true;
+    }
+    return false;
+  }
+
   // --- keys --------------------------------------------------------------
 
   function sendKey(key, value) {
+    if (handleSheetKey(key, value)) return;
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) { toast('未连接'); return; }
     state.ws.send(JSON.stringify({ type: 'key', key, value }));
   }
@@ -296,7 +398,7 @@
     state.carryLen = 0;
   }
 
-  async function startMic() {
+  async function startMic(target = '') {
     if (state.mic.sending) return;
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) { toast('未连接'); return; }
     try {
@@ -322,7 +424,9 @@
       mute.connect(context.destination);
       state.resample = { ratio: context.sampleRate / TARGET_RATE, phase: 0, prev: 0, fresh: true };
       state.carryLen = 0;
-      state.ws.send(JSON.stringify({ type: 'start', format: 'pcm16', rate: TARGET_RATE, channels: 1 }));
+      const startMsg = { type: 'start', format: 'pcm16', rate: TARGET_RATE, channels: 1 };
+      if (target) startMsg.target = target;
+      state.ws.send(JSON.stringify(startMsg));
       state.mic.sending = true;
       if ('wakeLock' in navigator) {
         navigator.wakeLock.request('screen')
@@ -371,7 +475,30 @@
     state.carryLen = 0;
   }
 
-  function bindTalk(button) {
+  function renderFreefallState() {
+    const box = $('freefall-box');
+    if (!box) return;
+    box.hidden = !state.freefallEnabled && !state.freefallRunning;
+    const statusEl = $('freefall-status');
+    if (statusEl) {
+      statusEl.textContent = state.freefallRunning
+        ? (state.freefallReady ? '运行中' : '连接中…')
+        : '未启动';
+    }
+    const ffTalk = $('ff-talk');
+    if (ffTalk) ffTalk.hidden = !state.micAvailable;
+    const ffClear = $('ff-clear');
+    const ffStop = $('ff-stop');
+    if (ffClear) ffClear.disabled = !state.freefallRunning;
+    if (ffStop) ffStop.disabled = !state.freefallRunning;
+  }
+
+  function sendFreefall(action, text) {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) { toast('未连接'); return; }
+    state.ws.send(JSON.stringify({ type: 'freefall', action, text: text || '' }));
+  }
+
+  function bindTalk(button, target = '') {
     const start = (event) => {
       event.preventDefault();
       // Capture so the release lands here even after a slide-off; pointerleave
@@ -379,7 +506,7 @@
       try { button.setPointerCapture(event.pointerId); } catch (error) {}
       if (navigator.vibrate) navigator.vibrate(15);
       $('transcript').hidden = true;
-      startMic();
+      startMic(target);
     };
     const stop = (event) => {
       event.preventDefault();
@@ -394,7 +521,14 @@
 
   function bindRemote() {
     document.querySelectorAll('[data-key]').forEach(bindKey);
-    bindTalk($('talk'));
+    bindTalk($('talk'), '');
+    const ffTalk = $('ff-talk');
+    if (ffTalk) bindTalk(ffTalk, 'freefall');
+    $('ff-start')?.addEventListener('click', () => sendFreefall('start'));
+    $('ff-clear')?.addEventListener('click', () => sendFreefall('clear'));
+    $('ff-stop')?.addEventListener('click', () => sendFreefall('stop'));
+    $('phrases-open')?.addEventListener('click', openPhrasesSheet);
+    $('phrases-close')?.addEventListener('click', closePhrasesSheet);
     $('remote').hidden = false;
     $('pair').hidden = true;
   }

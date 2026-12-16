@@ -37,6 +37,11 @@ const ACTION_GROUPS = [
     ["phrase7", "常用语 7（按下插入）"], ["phrase8", "常用语 8（按下插入）"],
     ["phrase-picker", "常用语选单（打开选句浮层）"],
   ]},
+  {label: "AI 助手（Freefall）", items: [
+    ["seq(freefall(toggle))", "切换 AI 助手（启动 / 结束）"],
+    ["seq(freefall(stop))", "停止 AI 助手"],
+    ["seq(freefall(clear))", "清除 AI 批注层"],
+  ]},
   {label: "媒体 / 其他", items: [
     ["playpause", "播放 / 暂停"], ["volumeup", "系统音量 +"],
     ["volumedown", "系统音量 −"], ["mute", "静音"],
@@ -1431,7 +1436,7 @@ function setListening(active, source, name) {
 
 let activeConfig = "overview";
 const TAB_LABELS = { connection: "概览", keys: "按键映射", devices: "设备", subtitle: "字幕", history: "历史", permissions: "权限" };
-const CFG_LABELS = { overview: "概览", asr: "语音识别", llm: "文本模型", text: "词典短语", paste: "粘贴注入" };
+const CFG_LABELS = { overview: "概览", asr: "语音识别", llm: "文本模型", text: "词典短语", paste: "粘贴注入", freefall: "AI 助手" };
 
 function syncNav() {
   const activeTab = document.querySelector(".tab-btn.active");
@@ -1477,6 +1482,7 @@ function openConfigPanel(name) {
   }
   if (name === "text") loadTextConfig();
   if (name === "paste") loadPasteConfig();
+  if (name === "freefall") loadFreefall();
 }
 
 document.querySelectorAll(".side-item").forEach(item => {
@@ -1665,7 +1671,16 @@ if (mcpCreateBtn) mcpCreateBtn.addEventListener("click", async () => {
     if (!res.ok) return mcpMsg("创建失败：" + (data.error || res.status), "err");
     const snippet = document.getElementById("mcp-snippet");
     snippet.style.display = "block";
-    snippet.textContent = "把下面这段粘进该客户端的 MCP 配置（只显示这一次）：\n" + JSON.stringify(data.snippet, null, 2);
+    const jsonOnly = { mcpServers: data.snippet.mcpServers };
+    snippet.textContent = "把下面这段粘进该客户端的 MCP 配置（只显示这一次）：\n" + JSON.stringify(jsonOnly, null, 2);
+    const codexWrap = document.getElementById("mcp-codex-wrap");
+    const codexPre = document.getElementById("mcp-codex-snippet");
+    if (codexWrap && codexPre && data.snippet.codex_toml) {
+      codexWrap.style.display = "block";
+      codexPre.textContent = data.snippet.codex_toml;
+    } else if (codexWrap) {
+      codexWrap.style.display = "none";
+    }
     document.getElementById("mcp-label").value = "";
     mcpMsg("授权已创建，请立刻复制上面的配置。", "ok");
     loadMCPTokens();
@@ -1837,6 +1852,11 @@ function handleEvent(data) {
   } else if (data.event === "snapshot") {
     setCaptureUi(!!data.capturing);
     if (data.listening) setListening(!!data.listening.active, data.listening.source, data.listening.source_name);
+    if (data.freefall) {
+      renderFreefallState(data.freefall);
+    }
+  } else if (data.event === "freefall") {
+    handleFreefallEvent(data);
   } else if (data.event === "stream_gap") {
     // Events were dropped to keep the stream live; resync (I4).
     loadStatus(false);
@@ -3402,6 +3422,26 @@ document.getElementById("dictionary-add").addEventListener("click", () => {
 document.getElementById("snippet-add").addEventListener("click", () => {
   document.getElementById("snippet-list").appendChild(snippetRow());
 });
+document.getElementById("snippet-import-sayall")?.addEventListener("click", async () => {
+  const msg = document.getElementById("text-config-msg");
+  if (msg) { msg.textContent = "正在导入 SayAll 常用语…"; msg.className = "msg"; }
+  try {
+    const res = await fetch("/api/text/snippets/import-sayall", { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      if (msg) { msg.textContent = "导入失败：" + errorText(data, String(res.status)); msg.className = "msg err"; }
+      return;
+    }
+    await loadTextConfig();
+    const added = Number(data.slot || 0);
+    if (msg) {
+      msg.textContent = added > 0 ? `已导入 ${added} 条 SayAll 常用语。` : "SayAll 常用语均已存在，无需重复导入。";
+      msg.className = "msg ok";
+    }
+  } catch (error) {
+    if (msg) { msg.textContent = "导入失败：" + error; msg.className = "msg err"; }
+  }
+});
 function syncLLMEnabledState() {
   const toggle = document.getElementById("llm-enabled");
   const panel = document.getElementById("cfg-llm");
@@ -3438,6 +3478,293 @@ document.getElementById("commands-defaults").addEventListener("click", () => {
   }
 });
 document.getElementById("text-save").addEventListener("click", saveTextConfig);
+
+// --- Freefall CLI bridge ----------------------------------------------------
+
+let freefallState = null;
+
+function renderFreefallState(state, fillForm = false) {
+  if (!state) return;
+  freefallState = state;
+  if (fillForm) {
+    const enabled = document.getElementById("freefall-enabled");
+    const binary = document.getElementById("freefall-binary");
+    const mode = document.getElementById("freefall-mode");
+    const prefix = document.getElementById("freefall-prefix");
+    const timeout = document.getElementById("freefall-timeout");
+    const overlay = document.getElementById("freefall-overlay");
+    const playAudio = document.getElementById("freefall-play-audio");
+    const ctxEl = document.getElementById("freefall-context");
+    if (enabled) enabled.checked = !!state.enabled;
+    if (binary) binary.value = state.binary || "freefall";
+    if (mode) mode.value = state.mode || "linux";
+    if (prefix) prefix.value = state.command_prefix ?? "";
+    if (timeout) timeout.value = state.timeout_seconds ?? 120;
+    if (overlay) overlay.checked = state.overlay !== false;
+    if (playAudio) playAudio.checked = !!state.play_audio;
+    if (ctxEl) ctxEl.value = state.context || "";
+  }
+  const pill = state.running
+    ? (state.ready ? "运行中 · 已就绪" : "连接中…")
+    : (state.enabled ? "未启动" : "未启用");
+  const statusEl = document.getElementById("ff-status-pill");
+  if (statusEl) statusEl.textContent = pill;
+  const subStatus = document.getElementById("subtitle-ff-status");
+  if (subStatus) subStatus.textContent = pill;
+  const subBar = document.getElementById("subtitle-freefall-bar");
+  if (subBar) subBar.hidden = !state.enabled && !state.running;
+
+  const replyEl = document.getElementById("ff-last-reply");
+  if (replyEl) {
+    const parts = [];
+    if (state.last_action) parts.push("动作：" + state.last_action);
+    if (state.last_reply) parts.push("回复：" + state.last_reply);
+    if (state.last_error) parts.push("错误：" + state.last_error);
+    replyEl.textContent = parts.join("\n");
+  }
+  for (const id of ["btn-ff-clear", "subtitle-ff-clear", "btn-ff-stop", "subtitle-ff-stop"]) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = !state.running;
+  }
+}
+
+function handleFreefallEvent(data) {
+  const next = Object.assign({}, freefallState || {}, {
+    running: !!data.running,
+    ready: !!data.ready,
+  });
+  if (data.kind === "reply" && data.text) next.last_reply = data.text;
+  if (data.kind === "clear") next.last_reply = "";
+  if (data.kind === "action" && data.text) next.last_action = data.text;
+  if (data.kind === "error") next.last_error = data.detail || data.text || "未知错误";
+  if (data.kind === "state" && data.ready) next.last_error = "";
+  renderFreefallState(next, false);
+  if (data.kind === "reply" && data.text) {
+    addSubtitle("〔AI〕" + data.text, data.at, {kind: "phrase"});
+  } else if (data.kind === "action" && data.text) {
+    addSubtitle("〔AI 动作〕" + data.text, data.at, {kind: "phrase"});
+  }
+}
+
+async function loadFreefall(fillForm = true) {
+  try {
+    const res = await fetch("/api/freefall");
+    if (!res.ok) return;
+    const data = await res.json();
+    renderFreefallState(data, fillForm);
+  } catch (error) {}
+}
+
+async function saveFreefallConfig() {
+  const msg = document.getElementById("freefall-config-msg");
+  if (msg) { msg.textContent = "正在保存…"; msg.className = "msg"; }
+  const payload = {
+    enabled: !!document.getElementById("freefall-enabled")?.checked,
+    binary: (document.getElementById("freefall-binary")?.value || "").trim(),
+    mode: document.getElementById("freefall-mode")?.value || "linux",
+    command_prefix: (document.getElementById("freefall-prefix")?.value || "").trim(),
+    timeout_seconds: Number(document.getElementById("freefall-timeout")?.value ?? 120),
+    overlay: !!document.getElementById("freefall-overlay")?.checked,
+    play_audio: !!document.getElementById("freefall-play-audio")?.checked,
+    context: (document.getElementById("freefall-context")?.value || "").trim(),
+  };
+  try {
+    const res = await fetch("/api/freefall/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      if (msg) { msg.textContent = "保存失败：" + errorText(data, String(res.status)); msg.className = "msg err"; }
+      return;
+    }
+    renderFreefallState(data.state, true);
+    if (msg) { msg.textContent = "Freefall 配置已保存并热生效。"; msg.className = "msg ok"; }
+  } catch (error) {
+    if (msg) { msg.textContent = "保存失败：" + error; msg.className = "msg err"; }
+  }
+}
+
+async function checkFreefallEnv() {
+  const msg = document.getElementById("freefall-config-msg");
+  if (msg) { msg.textContent = "正在检查本机 freefall 与 Codex 凭据…"; msg.className = "msg"; }
+  try {
+    const res = await fetch("/api/freefall/check", { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (msg) { msg.textContent = "检查失败：" + errorText(data, String(res.status)); msg.className = "msg err"; }
+      return;
+    }
+    const cls = data.ok ? "msg ok" : "msg warn";
+    if (msg) {
+      msg.textContent = (data.ok ? "就绪：" : "待补齐：") + (data.detail || "") +
+        (data.auth_source ? "（凭据来源：" + data.auth_source + "）" : "");
+      msg.className = cls;
+    }
+  } catch (error) {
+    if (msg) { msg.textContent = "检查失败：" + error; msg.className = "msg err"; }
+  }
+}
+
+async function sendFreefallPrompt(inputEl, msgEl) {
+  const text = (inputEl?.value || "").trim();
+  if (!text) {
+    if (msgEl) { msgEl.textContent = "请输入要发送的指令"; msgEl.className = "msg warn"; }
+    return;
+  }
+  if (msgEl) { msgEl.textContent = "正在发送…"; msgEl.className = "msg"; }
+  try {
+    const res = await fetch("/api/freefall/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      if (msgEl) { msgEl.textContent = "发送失败：" + errorText(data, String(res.status)); msgEl.className = "msg err"; }
+      return;
+    }
+    if (inputEl) inputEl.value = "";
+    renderFreefallState(data.state, false);
+    if (msgEl) { msgEl.textContent = "指令已发送。"; msgEl.className = "msg ok"; }
+  } catch (error) {
+    if (msgEl) { msgEl.textContent = "发送失败：" + error; msgEl.className = "msg err"; }
+  }
+}
+
+async function postFreefallAction(path, msgEl, okText) {
+  if (msgEl) { msgEl.textContent = "正在处理…"; msgEl.className = "msg"; }
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      if (msgEl) { msgEl.textContent = "操作失败：" + errorText(data, String(res.status)); msgEl.className = "msg err"; }
+      return;
+    }
+    renderFreefallState(data.state, false);
+    if (msgEl) { msgEl.textContent = okText; msg.className = "msg ok"; }
+  } catch (error) {
+    if (msgEl) { msg.textContent = "操作失败：" + error; msg.className = "msg err"; }
+  }
+}
+
+document.getElementById("btn-freefall-save")?.addEventListener("click", saveFreefallConfig);
+document.getElementById("btn-freefall-check")?.addEventListener("click", checkFreefallEnv);
+document.getElementById("btn-ff-send")?.addEventListener("click", () => {
+  sendFreefallPrompt(document.getElementById("ff-prompt"), document.getElementById("freefall-config-msg"));
+});
+document.getElementById("ff-prompt")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") sendFreefallPrompt(document.getElementById("ff-prompt"), document.getElementById("freefall-config-msg"));
+});
+document.getElementById("btn-ff-clear")?.addEventListener("click", () => {
+  postFreefallAction("/api/freefall/clear", document.getElementById("freefall-config-msg"), "已清屏。");
+});
+document.getElementById("btn-ff-stop")?.addEventListener("click", () => {
+  postFreefallAction("/api/freefall/stop", document.getElementById("freefall-config-msg"), "已结束会话。");
+});
+document.getElementById("subtitle-ff-send")?.addEventListener("click", () => {
+  sendFreefallPrompt(document.getElementById("subtitle-ff-input"), document.getElementById("subtitle-msg"));
+});
+document.getElementById("subtitle-ff-input")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") sendFreefallPrompt(document.getElementById("subtitle-ff-input"), document.getElementById("subtitle-msg"));
+});
+document.getElementById("subtitle-ff-clear")?.addEventListener("click", () => {
+  postFreefallAction("/api/freefall/clear", document.getElementById("subtitle-msg"), "已清屏。");
+});
+document.getElementById("subtitle-ff-stop")?.addEventListener("click", () => {
+  postFreefallAction("/api/freefall/stop", document.getElementById("subtitle-msg"), "已结束 AI 助手会话。");
+});
+
+// --- SayAll 10-key presets & .sayall portable packages -----------------------
+
+let sayallPresets = [];
+
+async function loadSayAllPresets() {
+  const sel = document.getElementById("sayall-preset-select");
+  if (!sel) return;
+  try {
+    const res = await fetch("/api/keymap/sayall/presets");
+    if (!res.ok) return;
+    const data = await res.json();
+    sayallPresets = Array.isArray(data.presets) ? data.presets : [];
+    sel.innerHTML = '<option value="">套用 SayAll 10 键方案…</option>';
+    for (const p of sayallPresets) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.name;
+      opt.title = p.description || "";
+      sel.appendChild(opt);
+    }
+  } catch (error) {}
+}
+
+document.getElementById("sayall-preset-apply")?.addEventListener("click", async () => {
+  const sel = document.getElementById("sayall-preset-select");
+  const msg = document.getElementById("sayall-msg");
+  const chosen = sayallPresets.find(p => p.id === sel?.value);
+  if (!chosen) {
+    if (msg) { msg.textContent = "请先选一套 SayAll 10 键方案。"; msg.className = "msg warn"; }
+    return;
+  }
+  try {
+    const mapping = Object.assign({}, chosen.mapping, { __name__: chosen.name });
+    const res = await fetch("/api/keymap/profiles/" + encodeURIComponent(chosen.id), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(mapping),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      if (msg) { msg.textContent = "套用失败：" + errorText(data, String(res.status)); msg.className = "msg err"; }
+      return;
+    }
+    if (msg) { msg.textContent = "已套用并切换到「" + chosen.name + "」。"; msg.className = "msg ok"; }
+    loadStatus(true);
+  } catch (error) {
+    if (msg) { msg.textContent = "套用失败：" + error; msg.className = "msg err"; }
+  }
+});
+
+document.getElementById("sayall-import-btn")?.addEventListener("click", () => {
+  document.getElementById("sayall-import-file")?.click();
+});
+
+document.getElementById("sayall-import-file")?.addEventListener("change", async (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  const msg = document.getElementById("sayall-msg");
+  try {
+    const body = await file.text();
+    const res = await fetch("/api/keymap/sayall/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      if (msg) { msg.textContent = "导入失败：" + errorText(data, String(res.status)); msg.className = "msg err"; }
+      return;
+    }
+    if (msg) { msg.textContent = "已导入并启用 .sayall 方案。"; msg.className = "msg ok"; }
+    loadStatus(true);
+  } catch (error) {
+    if (msg) { msg.textContent = "导入失败：" + error; msg.className = "msg err"; }
+  }
+});
+
+document.getElementById("sayall-export-btn")?.addEventListener("click", () => {
+  const profile = lastStatus?.keymap_profile || "coding";
+  window.location.href = "/api/keymap/sayall/export?profile=" + encodeURIComponent(profile);
+});
+
+loadSayAllPresets();
+loadFreefall(false);
 loadTextConfig();
 loadLLMConfig();
 loadASRConfig();

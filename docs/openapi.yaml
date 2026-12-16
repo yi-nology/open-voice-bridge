@@ -996,6 +996,150 @@ paths:
                         application/json:
                             schema:
                                 type: object
+    /api/freefall:
+        get:
+            summary: "Current Freefall CLI bridge config and session state"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/freefall/config:
+        post:
+            summary: "Save and apply Freefall CLI bridge configuration"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/freefall/send:
+        post:
+            summary: "Send a text instruction (or start session) to Freefall"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/freefall/stop:
+        post:
+            summary: "Stop the active Freefall CLI session"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/freefall/clear:
+        post:
+            summary: "Clear Freefall desktop ink overlay"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/freefall/overlay:
+        post:
+            summary: "Toggle Freefall desktop ink overlay visibility"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/freefall/check:
+        post:
+            summary: "Check local host for freefall binaries and Codex auth presence"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/agent/sources:
+        get:
+            summary: "List input sources in local history (counts and timestamps only)"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/text/snippets/import-sayall:
+        post:
+            summary: "Import 12 built-in SayAll common phrases without overwriting existing ones"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/keymap/sayall/presets:
+        get:
+            summary: "List built-in 10-key SayAll presets"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/keymap/sayall/import:
+        post:
+            summary: "Import a portable .sayall (sayall-transfer 1.0) keymap profile"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+    /api/keymap/sayall/export:
+        get:
+            summary: "Export a keymap profile as a portable .sayall (sayall-transfer 1.0) package"
+            tags:
+                - handwritten
+            responses:
+                "200":
+                    description: 成功响应
+                    content:
+                        application/json:
+                            schema:
+                                type: object
     /api/history/policy:
         get:
             summary: "History retention and address redaction"

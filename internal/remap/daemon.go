@@ -51,9 +51,11 @@ type Daemon struct {
 	remotePresent bool
 	clients       map[*captureClient]struct{}
 
-	emitMu   sync.Mutex
-	kb       uinput.Keyboard
-	listener net.Listener
+	emitMu        sync.Mutex
+	kb            uinput.Keyboard
+	listener      net.Listener
+	gestureMu     sync.Mutex
+	gestureEngine *GestureEngine
 
 	keyMu     sync.Mutex
 	keyTotal  int64
@@ -535,8 +537,31 @@ func (d *Daemon) applyKey(sourceCode int, name string, value int) {
 	if action == "" {
 		action = "native"
 	}
+	if binding, err := ParseGestureBinding(action); err == nil && binding.HasMultiGesture() {
+		d.gestures().Handle(name, binding, value)
+		return
+	}
 	d.emitMu.Lock()
 	defer d.emitMu.Unlock()
+	d.executeActionLocked(sourceCode, name, action, value)
+}
+
+func (d *Daemon) executeGestureAction(inner string) {
+	d.emitMu.Lock()
+	defer d.emitMu.Unlock()
+	d.executeActionLocked(0, "", inner, 1)
+}
+
+func (d *Daemon) gestures() *GestureEngine {
+	d.gestureMu.Lock()
+	defer d.gestureMu.Unlock()
+	if d.gestureEngine == nil {
+		d.gestureEngine = NewGestureEngine(DefaultDoubleTapWindow, DefaultLongPressDelay, d.executeGestureAction)
+	}
+	return d.gestureEngine
+}
+
+func (d *Daemon) executeActionLocked(sourceCode int, name, action string, value int) {
 	switch action {
 	case "noop":
 		return
@@ -558,6 +583,9 @@ func (d *Daemon) applyKey(sourceCode int, name string, value int) {
 		}
 		if code, ok := ActionKeyCode(action); ok {
 			d.emit(code, value)
+			if sourceCode == 0 && value == 1 {
+				d.emit(code, 0)
+			}
 			return
 		}
 		if codes, ok := MacroTokenCodes(action); ok {
@@ -565,6 +593,12 @@ func (d *Daemon) applyKey(sourceCode int, name string, value int) {
 			case 1:
 				for _, code := range codes {
 					d.emit(code, 1)
+				}
+				if sourceCode == 0 {
+					for index := len(codes) - 1; index >= 0; index-- {
+						d.emit(codes[index], 0)
+					}
+					return
 				}
 			case 2:
 				// A held key re-executes the chord at the source's repeat

@@ -15,6 +15,8 @@ type readyBody struct {
 	MicAvailable    bool   `json:"mic_available"`
 	MaxAudioSeconds int    `json:"max_audio_seconds"`
 	AllowPower      bool   `json:"allow_power"`
+	FreefallEnabled bool   `json:"freefall_enabled,omitempty"`
+	FreefallRunning bool   `json:"freefall_running,omitempty"`
 }
 
 // pongBody answers the app's heartbeat, echoing its timestamp.
@@ -50,6 +52,41 @@ type transcriptBody struct {
 	LatencyMS int64  `json:"latency_ms"`
 	At        string `json:"at"`
 	Truncated bool   `json:"truncated"`
+}
+
+// freefallBody pushes live status/reply updates from the desktop's Freefall
+// CLI session to paired phones.
+type freefallBody struct {
+	Type    string `json:"type"` // "freefall"
+	Kind    string `json:"kind"`
+	Text    string `json:"text,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+	Running bool   `json:"running"`
+	Ready   bool   `json:"ready"`
+	At      string `json:"at"`
+}
+
+// PhraseItem is one common phrase exposed to the paired phone's picker sheet.
+type PhraseItem struct {
+	Slot    int    `json:"slot"`
+	Trigger string `json:"trigger"`
+	Text    string `json:"text"`
+}
+
+type phraseListReply struct {
+	OK      bool         `json:"ok"`
+	Phrases []PhraseItem `json:"phrases"`
+}
+
+type phraseAckBody struct {
+	Type string `json:"type"` // "phrase_ack"
+	Slot int    `json:"slot"`
+	Text string `json:"text"`
+}
+
+type phrasePickerBody struct {
+	Type string `json:"type"` // "phrase_picker"
+	At   string `json:"at"`
 }
 
 // errorBody is a failed operation on either channel.

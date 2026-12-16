@@ -199,18 +199,40 @@ type AgentIdentityView struct {
 // AgentEntryView is one history row as the authorised AI client sees it:
 // the spoken text and its metadata, device address redacted (SEC-02).
 type AgentEntryView struct {
-	Text      string    `json:"text"`
-	At        time.Time `json:"at"`
-	Provider  string    `json:"provider"`
-	Language  string    `json:"language"`
-	Processed bool      `json:"processed"`
-	Address   string    `json:"address"`
+	ID         string    `json:"id,omitempty"`
+	Text       string    `json:"text"`
+	At         time.Time `json:"at"`
+	Provider   string    `json:"provider"`
+	Language   string    `json:"language"`
+	Source     string    `json:"source,omitempty"`
+	SourceName string    `json:"source_name,omitempty"`
+	Processed  bool      `json:"processed"`
+	Address    string    `json:"address"`
 }
 
-// AgentHistoryView is the client-facing history list.
+// AgentHistoryView is the client-facing history list (backwards-compatible
+// with entries[], plus optional cursor pagination fields for query_transcripts).
 type AgentHistoryView struct {
-	OK      bool             `json:"ok"`
-	Entries []AgentEntryView `json:"entries"`
+	OK         bool             `json:"ok"`
+	Entries    []AgentEntryView `json:"entries"`
+	NextCursor string           `json:"next_cursor,omitempty"`
+	HasMore    bool             `json:"has_more,omitempty"`
+}
+
+// AgentSourceSummaryView aggregates history counts per input source without
+// returning transcript text (matching GetSayAll/sayall-mcp list_transcript_apps).
+type AgentSourceSummaryView struct {
+	Source      string    `json:"source"`
+	SourceName  string    `json:"source_name,omitempty"`
+	RecordCount int       `json:"record_count"`
+	EarliestAt  time.Time `json:"earliest_at"`
+	LatestAt    time.Time `json:"latest_at"`
+}
+
+// AgentSourcesView is the read-only source catalog for MCP list_transcript_sources.
+type AgentSourcesView struct {
+	OK      bool                     `json:"ok"`
+	Sources []AgentSourceSummaryView `json:"sources"`
 }
 
 // ASRCheckView is one provider row in the diagnostics report's ASR section.

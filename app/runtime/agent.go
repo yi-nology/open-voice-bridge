@@ -27,6 +27,7 @@ import (
 	"github.com/yi-nology/open-voice-bridge/internal/core"
 	"github.com/yi-nology/open-voice-bridge/internal/device"
 	"github.com/yi-nology/open-voice-bridge/internal/focus"
+	"github.com/yi-nology/open-voice-bridge/internal/freefall"
 	"github.com/yi-nology/open-voice-bridge/internal/gtvkeys"
 	"github.com/yi-nology/open-voice-bridge/internal/helper"
 	"github.com/yi-nology/open-voice-bridge/internal/history"
@@ -153,11 +154,39 @@ func RunAgent(opts AgentOptions) int {
 			}
 			return err
 		}
+		ffEvents := make(chan core.FreefallEvent, 32)
+		ffMgr := freefall.New(cfg.Freefall, func(ev core.FreefallEvent) {
+			select {
+			case ffEvents <- ev:
+			default:
+				// Drop oldest on full channel so UI/phone stay current (I4).
+				select {
+				case <-ffEvents:
+				default:
+				}
+				select {
+				case ffEvents <- ev:
+				default:
+				}
+			}
+		})
+		ffBackend := FreefallBackend{Manager: ffMgr}
+		ag.SetFreefall(
+			func() (bool, string) { return ffMgr.Enabled(), ffMgr.CommandPrefix() },
+			freefall.ParseVoiceCommand,
+			ffBackend.Action,
+		)
+		app.AddResource("freefall", func(closeCtx context.Context) error {
+			return ffMgr.Stop(closeCtx)
+		})
 		// Common phrases ride the same synthetic-key channel as the voice key:
 		// the watcher pastes into the focused window and announces to the UI.
 		phraseWatcher := agent.NewPhraseWatcher(ag.Watcher(), ag.Speech())
 		phraseWatcher.Start(ctx)
 		seqWatcher := agent.NewSeqActionWatcher(ag.Watcher(), ag.SeqAction)
+		seqWatcher.SetFreefallHandler(func(actionCtx context.Context, mode string) error {
+			return ffBackend.Action(actionCtx, mode, "")
+		})
 		seqWatcher.Start(ctx)
 		ag.SetActiveClassFunc(focus.ActiveClass)
 		ag.SetRewriteRules(cfg.LLM.AppRules)
@@ -167,6 +196,20 @@ func RunAgent(opts AgentOptions) int {
 		}
 		if cfg.LookbackEnabled {
 			ag.SetLookback(true, cfg.LookbackSeconds)
+		}
+		if cfg.ATVV.DBusControl {
+			if dbusCtrl, dbusErr := bluez.StartDBusControl(bluez.MicControlHandlers{
+				State:    ag.MicState,
+				MicOpen:  ag.MicOpen,
+				MicClose: ag.MicClose,
+			}); dbusErr != nil {
+				logger.Warn("ATVV D-Bus control unavailable", "err", dbusErr)
+			} else if dbusCtrl != nil {
+				ag.OnMicStateChange(dbusCtrl.NotifyState)
+				app.AddResource("atvv-dbus", func(context.Context) error {
+					return dbusCtrl.Close()
+				})
+			}
 		}
 		app.AddResource("agent", func(closeCtx context.Context) error {
 			return ag.Close(closeCtx)
@@ -243,6 +286,11 @@ func RunAgent(opts AgentOptions) int {
 					MaxUtteranceSeconds: cfg.Phone.MaxUtteranceSeconds,
 					Transcriber:         PhoneSpeech{Pipeline: ag.Speech(), Metrics: phoneMetrics},
 					Assets:              web.FS,
+					FreefallEnabled:     ffMgr.Enabled,
+					FreefallRunning:     func() bool { return ffMgr.Snapshot().Running },
+					FreefallAction:      ffBackend.Action,
+					Phrases:             func() []phone.PhraseItem { return buildPhonePhrases(svc.TextSnippets()) },
+					PastePhrase:         ag.InsertPhrase,
 				})
 				RegisterPhoneMetrics(oekitmetrics.Registry, phoneMetrics, func() int {
 					return len(phoneServer.ConnectedDevices())
@@ -276,6 +324,7 @@ func RunAgent(opts AgentOptions) int {
 				TLSMode:    cfg.Phone.TLS,
 				Addr:       cfg.Phone.Addr,
 			},
+			Freefall:      ffBackend,
 			Addr:          cfg.UIAddr,
 			HelperSocket:  cfg.HelperSocket,
 			Version:       opts.Version,
@@ -291,18 +340,27 @@ func RunAgent(opts AgentOptions) int {
 				svc.StartAppSwitcher(ctx, 0, focus.ActiveClass)
 			})
 		}
+		var broadcastFF func(context.Context, core.FreefallEvent)
+		var broadcastPicker func(context.Context, string)
+		if phoneServer != nil {
+			broadcastFF = phoneServer.BroadcastFreefall
+			broadcastPicker = phoneServer.BroadcastPhrasePicker
+		}
 		events := Events{
-			Transcripts:      ag.Transcripts(),
-			Microphone:       inputHub.Watch(),
-			Phrases:          phraseWatcher.Events(),
-			Pickers:          phraseWatcher.Pickers(),
-			Sources:          inputHub.Sources,
-			History:          historyStore,
-			Usage:            statsStore,
-			Publish:          uiServer.Publish,
-			TranscriptsTotal: transcriptsTotal,
-			ASRLatency:       asrLatency,
-			Logger:           logger,
+			Transcripts:       ag.Transcripts(),
+			Microphone:        inputHub.Watch(),
+			Phrases:           phraseWatcher.Events(),
+			Pickers:           phraseWatcher.Pickers(),
+			Freefalls:         ffEvents,
+			BroadcastFreefall: broadcastFF,
+			BroadcastPicker:   broadcastPicker,
+			Sources:           inputHub.Sources,
+			History:           historyStore,
+			Usage:             statsStore,
+			Publish:           uiServer.Publish,
+			TranscriptsTotal:  transcriptsTotal,
+			ASRLatency:        asrLatency,
+			Logger:            logger,
 		}
 		async.GoSafe(func() { events.Run(ctx) })
 		hertzServer := admin.HTTP(uiServer)

@@ -37,6 +37,9 @@ type Utterance struct {
 	// Truncated marks a capture that hit its time cap instead of ending on
 	// the user's release (DOM-09): both sources label it the same way.
 	Truncated bool
+	// FreefallDirect routes the recognised utterance directly to the configured
+	// external Freefall CLI (e.g. phone "AI 说话" hold-to-talk) without pasting.
+	FreefallDirect bool
 }
 
 // Rate is the capture rate, defaulting to the negotiated remote rate when a
@@ -63,6 +66,7 @@ type Transcript struct {
 	Processed  bool
 	Truncated  bool   // the capture hit its time cap (DOM-09)
 	Command    string // non-empty: a voice command ran this combo (语音命令)
+	Freefall   bool   // true when routed to external Freefall CLI via command_prefix
 	Partial    bool   // live in-flight recognition for the subtitle line (S6)
 	Latency    time.Duration
 	Duration   time.Duration // length of the spoken audio
@@ -88,38 +92,62 @@ type Pipeline struct {
 	sendKeys     func(context.Context, string) error
 	// rewriteMode resolves the app-aware rewrite mode (S5): "" follows the
 	// global config, "off" keeps the words literal.
-	rewriteMode func() string
-	sink        func(Transcript)
-	asrTimeout  time.Duration
+	rewriteMode    func() string
+	activeClass    func() (string, error)
+	freefallCfg    func() (enabled bool, prefix string)
+	matchFreefall  func(text, prefix string) (action, arg string, matched bool)
+	handleFreefall func(ctx context.Context, action, arg string) error
+	sink           func(Transcript)
+	asrTimeout     time.Duration
 }
 
 // Options wires the pipeline to its live collaborators; the producer of a
 // Pipeline is the composition root (or a test), never the pipeline itself.
 type Options struct {
-	Engine       func() asr.Engine
-	Rules        func() core.TextRules
-	Processor    func() llm.Processor
-	PasteEnabled func() bool
-	PasteText    func(context.Context, string) error
-	SendKeys     func(context.Context, string) error
-	RewriteMode  func() string
-	Sink         func(Transcript)
-	ASRTimeout   time.Duration
+	Engine         func() asr.Engine
+	Rules          func() core.TextRules
+	Processor      func() llm.Processor
+	PasteEnabled   func() bool
+	PasteText      func(context.Context, string) error
+	SendKeys       func(context.Context, string) error
+	RewriteMode    func() string
+	ActiveClass    func() (string, error)
+	Freefall       func() (enabled bool, prefix string)
+	MatchFreefall  func(text, prefix string) (action, arg string, matched bool)
+	HandleFreefall func(ctx context.Context, action, arg string) error
+	Sink           func(Transcript)
+	ASRTimeout     time.Duration
 }
 
 // New builds a pipeline from live collaborator accessors.
 func New(opts Options) *Pipeline {
 	return &Pipeline{
-		engine:       opts.Engine,
-		rules:        opts.Rules,
-		processor:    opts.Processor,
-		pasteEnabled: opts.PasteEnabled,
-		pasteText:    opts.PasteText,
-		sendKeys:     opts.SendKeys,
-		rewriteMode:  opts.RewriteMode,
-		sink:         opts.Sink,
-		asrTimeout:   opts.ASRTimeout,
+		engine:         opts.Engine,
+		rules:          opts.Rules,
+		processor:      opts.Processor,
+		pasteEnabled:   opts.PasteEnabled,
+		pasteText:      opts.PasteText,
+		sendKeys:       opts.SendKeys,
+		rewriteMode:    opts.RewriteMode,
+		activeClass:    opts.ActiveClass,
+		freefallCfg:    opts.Freefall,
+		matchFreefall:  opts.MatchFreefall,
+		handleFreefall: opts.HandleFreefall,
+		sink:           opts.Sink,
+		asrTimeout:     opts.ASRTimeout,
 	}
+}
+
+// SetFreefall wires optional voice-prefix routing to an external Freefall CLI
+// manager. Passing nil callbacks clears the routing.
+func (p *Pipeline) SetFreefall(
+	cfg func() (enabled bool, prefix string),
+	match func(text, prefix string) (action, arg string, matched bool),
+	handle func(context.Context, string, string) error,
+) {
+	p.freefallCfg = cfg
+	p.matchFreefall = match
+	p.handleFreefall = handle
 }
 
 // emptyRules is the rulebook used when none is configured yet. The shared
@@ -203,6 +231,29 @@ func (p *Pipeline) Transcribe(parent context.Context, u Utterance) (Transcript, 
 	if rawText == "" {
 		return Transcript{}, false
 	}
+	// Direct routing from phone "AI 说话" (FreefallDirect): send the dictionary-
+	// corrected utterance directly to Freefall without pasting or rewriting.
+	if u.FreefallDirect && p.handleFreefall != nil {
+		processed := p.textRules().Dictionary(rawText)
+		if err := p.handleFreefall(ctx, "send", processed); err != nil {
+			log.Warn("freefall direct voice failed", "err", err)
+		} else {
+			log.Info("freefall direct voice routed", "chars", len([]rune(processed)))
+		}
+		return Transcript{
+			Text:       processed,
+			RawText:    rawText,
+			Language:   result.Language,
+			Provider:   result.Provider,
+			Source:     u.Ref.Kind,
+			SourceName: u.Ref.Name,
+			Address:    u.Ref.Address,
+			Latency:    result.Latency,
+			Duration:   time.Duration(len(u.Samples)) * time.Second / time.Duration(u.Rate()),
+			At:         time.Now(),
+			Freefall:   true,
+		}, true
+	}
 	// 语音命令: an exact command utterance runs its key combo instead of
 	// becoming text — no rules, no rewrite, no paste, no history. The match
 	// is on the raw recognition so the dictionary cannot rewrite a command.
@@ -227,6 +278,33 @@ func (p *Pipeline) Transcribe(parent context.Context, u Utterance) (Transcript, 
 		}
 	}
 	processed := p.applyText(ctx, rawText)
+	// Optional voice-prefix routing to external Freefall CLI (e.g. "小遥助手，…").
+	// Runs after dictionary corrections and skips desktop paste/history so the
+	// instruction never leaks into the user's focused editor.
+	if p.freefallCfg != nil && p.matchFreefall != nil && p.handleFreefall != nil {
+		if enabled, prefix := p.freefallCfg(); enabled && prefix != "" {
+			if action, arg, matched := p.matchFreefall(processed, prefix); matched {
+				if err := p.handleFreefall(ctx, action, arg); err != nil {
+					log.Warn("freefall voice route failed", "action", action, "err", err)
+				} else {
+					log.Info("freefall voice routed", "action", action, "chars", len([]rune(arg)))
+				}
+				return Transcript{
+					Text:       processed,
+					RawText:    rawText,
+					Language:   result.Language,
+					Provider:   result.Provider,
+					Source:     u.Ref.Kind,
+					SourceName: u.Ref.Name,
+					Address:    u.Ref.Address,
+					Latency:    result.Latency,
+					Duration:   time.Duration(len(u.Samples)) * time.Second / time.Duration(u.Rate()),
+					At:         time.Now(),
+					Freefall:   true,
+				}, true
+			}
+		}
+	}
 	log.Info("recognized",
 		"chars", len([]rune(processed)),
 		"seconds", secondsOf(u),
@@ -308,7 +386,9 @@ func secondsOf(u Utterance) float64 {
 	return math.Round(float64(len(u.Samples))*10/float64(u.Rate())) / 10
 }
 
-// applyText runs voice snippets, then LLM rewrite, then the user dictionary.
+// applyText runs voice snippets, optional LLM rewrite, and the user dictionary
+// (honouring per-app dictionary overrides when the focused window class is
+// known — S5 + per-app dictionary parity).
 func (p *Pipeline) applyText(parent context.Context, input string) string {
 	rules := p.textRules()
 	if snippet, ok := rules.Snippet(input); ok {
@@ -335,6 +415,15 @@ func (p *Pipeline) applyText(parent context.Context, input string) string {
 		} else if strings.TrimSpace(processed) != "" {
 			log.Info("text post-processed", "original", len(output), "processed", len(processed))
 			output = processed
+		}
+	}
+	if p.activeClass != nil {
+		if appRules, ok := rules.(interface {
+			DictionaryForApp(string, string) string
+		}); ok {
+			if cls, err := p.activeClass(); err == nil && strings.TrimSpace(cls) != "" {
+				return appRules.DictionaryForApp(output, cls)
+			}
 		}
 	}
 	return rules.Dictionary(output)

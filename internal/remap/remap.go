@@ -57,6 +57,11 @@ var MacroTokens = map[string]int{
 	"v": 47, "w": 17, "x": 45, "y": 21, "z": 44,
 	"0": 11, "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7,
 	"7": 8, "8": 9, "9": 10,
+	"[": 26, "]": 27, "-": 12, "=": 13, ";": 39, "'": 40, "`": 41,
+	"\\": 43, ",": 51, ".": 52, "/": 53, "pageup": 104, "pagedown": 109,
+	"up": 103, "down": 108, "left": 105, "right": 106,
+	"f1": 59, "f2": 60, "f3": 61, "f4": 62, "f5": 63, "f6": 64,
+	"f7": 65, "f8": 66, "f9": 67, "f10": 68, "f11": 87, "f12": 88,
 }
 
 func MergeDefaults(mapping map[string]string) map[string]string {
@@ -80,6 +85,14 @@ func Validate(mapping map[string]string) error {
 }
 
 func validateAction(action string) error {
+	if strings.Contains(action, "|") || strings.HasPrefix(action, "double(") || strings.HasPrefix(action, "long(") {
+		_, err := ParseGestureBinding(action)
+		return err
+	}
+	return validateAtomicAction(action)
+}
+
+func validateAtomicAction(action string) error {
 	switch action {
 	case "", "native", "noop":
 		return nil
@@ -349,6 +362,16 @@ func ParseSeq(action string) ([]SeqStep, error) {
 			steps = append(steps, SeqStep{Agent: "open", Arg: inner})
 			continue
 		}
+		if inner, ok := seqCall(token, "freefall"); ok {
+			mode := strings.ToLower(strings.TrimSpace(inner))
+			switch mode {
+			case "start", "stop", "toggle", "clear":
+			default:
+				return nil, oeerrors.Newf("seq step %q: freefall action must be start, stop, toggle, or clear", token)
+			}
+			steps = append(steps, SeqStep{Agent: "freefall", Arg: mode})
+			continue
+		}
 		if inner, ok := seqCall(token, "agent"); ok {
 			slot, err := strconv.Atoi(inner)
 			if err != nil || slot < 0 || slot >= AgentActionSlots {
@@ -421,6 +444,8 @@ func RewriteAgentActions(mapping map[string]string) (map[string]string, map[int]
 				kind = "type"
 			} else if strings.HasPrefix(token, "open(") {
 				kind = "open"
+			} else if strings.HasPrefix(token, "freefall(") {
+				kind = "freefall"
 			}
 			if kind == "" {
 				continue

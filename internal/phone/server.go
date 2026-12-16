@@ -46,6 +46,13 @@ type ServerConfig struct {
 	// Assets carries the phone page and its scripts. The composition root
 	// supplies the embedded tree so this transport does not import web (R4).
 	Assets fs.FS
+	// Optional Freefall CLI bridge seams (colonelpanic8/freefall).
+	FreefallEnabled func() bool
+	FreefallRunning func() bool
+	FreefallAction  func(ctx context.Context, action, text string) error
+	// Optional common-phrase picker seams (SayAll 常用语浮层).
+	Phrases     func() []PhraseItem
+	PastePhrase func(slot int) (string, bool)
 }
 
 // Server serves the phone pairing endpoints, the WebSocket key channel and, in

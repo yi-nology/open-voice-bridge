@@ -11,9 +11,16 @@ import (
 	"github.com/yi-nology/open-voice-bridge/internal/config"
 )
 
+type compiledAppDict struct {
+	class   string
+	pattern *regexp.Regexp
+	repls   map[string]string
+}
+
 type Rules struct {
 	pattern  *regexp.Regexp
 	repls    map[string]string // lowercased From -> To (literal)
+	appDicts []compiledAppDict
 	snippets map[string]string
 	// phraseTexts keeps snippet texts in config order so the phrase actions
 	// (phrase1..phrase8) can address them by position.
@@ -73,8 +80,30 @@ func New(cfg config.TextConfig) (*Rules, error) {
 			commands = nil
 		}
 	}
+	var appDicts []compiledAppDict
+	for _, rule := range cfg.AppDictRules {
+		cls := strings.ToLower(strings.TrimSpace(rule.Class))
+		if cls == "" || len(rule.Dictionary) == 0 {
+			continue
+		}
+		p, r := compileDictionary(rule.Dictionary)
+		if p != nil {
+			appDicts = append(appDicts, compiledAppDict{class: cls, pattern: p, repls: r})
+		}
+	}
+	pattern, repls := compileDictionary(cfg.Dictionary)
+	snippets := map[string]string{}
+	phraseTexts := make([]string, 0, len(cfg.Snippets))
+	for _, item := range cfg.Snippets {
+		snippets[normalizeTrigger(item.Trigger)] = item.Text
+		phraseTexts = append(phraseTexts, item.Text)
+	}
+	return &Rules{pattern: pattern, repls: repls, appDicts: appDicts, snippets: snippets, phraseTexts: phraseTexts, commands: commands}, nil
+}
+
+func compileDictionary(entries []config.Replacement) (*regexp.Regexp, map[string]string) {
 	seen := map[string]string{}
-	for _, item := range cfg.Dictionary {
+	for _, item := range entries {
 		seen[strings.TrimSpace(item.From)] = item.To
 	}
 	keys := make([]string, 0, len(seen))
@@ -89,19 +118,10 @@ func New(cfg config.TextConfig) (*Rules, error) {
 		quoted = append(quoted, regexp.QuoteMeta(key))
 		repls[strings.ToLower(key)] = seen[key]
 	}
-	// One alternation over all entries, applied in a single pass: every input
-	// span is rewritten exactly once, so rules can never stack (DOM-10).
-	var pattern *regexp.Regexp
-	if len(quoted) > 0 {
-		pattern = regexp.MustCompile("(?i)(" + strings.Join(quoted, "|") + ")")
+	if len(quoted) == 0 {
+		return nil, repls
 	}
-	snippets := map[string]string{}
-	phraseTexts := make([]string, 0, len(cfg.Snippets))
-	for _, item := range cfg.Snippets {
-		snippets[normalizeTrigger(item.Trigger)] = item.Text
-		phraseTexts = append(phraseTexts, item.Text)
-	}
-	return &Rules{pattern: pattern, repls: repls, snippets: snippets, phraseTexts: phraseTexts, commands: commands}, nil
+	return regexp.MustCompile("(?i)(" + strings.Join(quoted, "|") + ")"), repls
 }
 
 // SnippetAt returns the phrase bound to slot n (1-based), which is what the
@@ -135,6 +155,31 @@ func (r *Rules) Dictionary(input string) string {
 		}
 		return match
 	})
+}
+
+// DictionaryForApp applies the first matching per-app dictionary rule for
+// windowClass (case-insensitive substring match), then falls back to the
+// global dictionary for remaining terms.
+func (r *Rules) DictionaryForApp(input, windowClass string) string {
+	if r == nil {
+		return input
+	}
+	cls := strings.ToLower(strings.TrimSpace(windowClass))
+	out := input
+	if cls != "" {
+		for _, rule := range r.appDicts {
+			if strings.Contains(cls, rule.class) {
+				out = rule.pattern.ReplaceAllStringFunc(out, func(match string) string {
+					if repl, ok := rule.repls[strings.ToLower(match)]; ok {
+						return repl
+					}
+					return match
+				})
+				break
+			}
+		}
+	}
+	return r.Dictionary(out)
 }
 
 func normalizeTrigger(value string) string {

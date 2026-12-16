@@ -218,14 +218,36 @@ type MCPServerStanza struct {
 // MCP ecosystem's config format leaves us (ARC-11 棘轮文档点位).
 type ClientConfig struct {
 	MCPServers map[string]MCPServerStanza `json:"mcpServers"`
+	CodexTOML  string                     `json:"codex_toml,omitempty"`
 }
 
-// ClientConfigSnippet renders the stdio MCP stanza a client config needs.
+// ClientConfigSnippet renders the stdio MCP stanza a client config needs
+// (both standard mcpServers JSON and Codex CLI TOML format).
 func ClientConfigSnippet(label, binary, token string) ClientConfig {
 	if label == "" {
 		label = "xiaoyao"
 	}
-	return ClientConfig{MCPServers: map[string]MCPServerStanza{
-		label: {Command: binary, Args: []string{"mcp", "--token", token}},
-	}}
+	safeName := sanitizeTOMLKey(label)
+	return ClientConfig{
+		MCPServers: map[string]MCPServerStanza{
+			label: {Command: binary, Args: []string{"mcp", "--token", token}},
+		},
+		CodexTOML: fmt.Sprintf("[mcp_servers.%s]\ncommand = %q\nargs = [\"mcp\", \"--token\", %q]\n", safeName, binary, token),
+	}
+}
+
+func sanitizeTOMLKey(label string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(label)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "_")
+	if out == "" {
+		return "xiaoyao"
+	}
+	return out
 }

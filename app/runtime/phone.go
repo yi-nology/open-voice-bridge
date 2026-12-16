@@ -9,6 +9,7 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 
+	"github.com/yi-nology/open-voice-bridge/internal/config"
 	"github.com/yi-nology/open-voice-bridge/internal/core"
 	"github.com/yi-nology/open-voice-bridge/internal/input"
 	"github.com/yi-nology/open-voice-bridge/internal/phone"
@@ -35,7 +36,8 @@ func (s PhoneSpeech) TranscribeUtterance(ctx context.Context, samples []int16, m
 			Name:    meta.Name,
 			Address: meta.Address,
 		},
-		Truncated: meta.Truncated,
+		Truncated:      meta.Truncated,
+		FreefallDirect: meta.Target == "freefall",
 	})
 	if !ok {
 		if s.Metrics != nil {
@@ -49,6 +51,8 @@ func (s PhoneSpeech) TranscribeUtterance(ctx context.Context, samples []int16, m
 	text := transcript.Text
 	if transcript.Command != "" {
 		text = "〔指令〕" + text
+	} else if transcript.Freefall {
+		text = "〔AI〕" + text
 	}
 	return phone.UtteranceResult{
 		Text:      text,
@@ -126,4 +130,16 @@ func (a PhoneAdmin) Revoke(_ context.Context, deviceID string) phone.RevokeView 
 		return phone.RevokeView{Error: err.Error(), Disconnected: &disconnected}
 	}
 	return phone.RevokeView{OK: true, Disconnected: &disconnected}
+}
+
+func buildPhonePhrases(items []config.Snippet) []phone.PhraseItem {
+	out := make([]phone.PhraseItem, 0, len(items))
+	for i, item := range items {
+		out = append(out, phone.PhraseItem{
+			Slot:    i + 1,
+			Trigger: item.Trigger,
+			Text:    item.Text,
+		})
+	}
+	return out
 }

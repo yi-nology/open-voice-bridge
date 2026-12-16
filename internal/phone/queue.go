@@ -14,6 +14,7 @@ type utteranceJob struct {
 	samples   []int16
 	meta      UtteranceMeta
 	truncated bool
+	target    string
 	notify    *activeConn
 }
 

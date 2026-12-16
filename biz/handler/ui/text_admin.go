@@ -64,6 +64,21 @@ func (s *Server) PhrasePaste(ctx context.Context, c *app.RequestContext) {
 	c.JSON(consts.StatusOK, reply{OK: true, Slot: &req.Slot, Text: text})
 }
 
+// ImportSayAllSnippets appends the 12 built-in SayAll AI collaboration phrases
+// without clobbering user-authored snippets.
+func (s *Server) ImportSayAllSnippets(_ context.Context, c *app.RequestContext) {
+	if s.deps.ImportSayAllSnippets == nil {
+		c.JSON(consts.StatusServiceUnavailable, reply{OK: false, Error: "snippets unavailable"})
+		return
+	}
+	added, err := s.deps.ImportSayAllSnippets()
+	if err != nil {
+		c.JSON(consts.StatusBadRequest, reply{OK: false, Error: err.Error()})
+		return
+	}
+	c.JSON(consts.StatusOK, reply{OK: true, Slot: &added})
+}
+
 // StreamingSubtitles returns the live-partial-recognition toggle (S6).
 func (s *Server) StreamingSubtitles(ctx context.Context, c *app.RequestContext) {
 	if s.deps.StreamingSubtitles == nil {

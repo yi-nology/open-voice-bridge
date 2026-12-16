@@ -89,13 +89,15 @@ type Config struct {
 	LookbackSeconds int `json:"lookback_seconds"`
 	// HistoryRetentionDays drops history rows older than N days (0 = keep
 	// everything). HistoryRedactAddresses stores MACs already scrubbed (波 3).
-	HistoryRetentionDays   int          `json:"history_retention_days"`
-	HistoryRedactAddresses bool         `json:"history_redact_addresses"`
-	ASR                    ASRConfig    `json:"asr"`
-	LLM                    LLMConfig    `json:"llm"`
-	Text                   TextConfig   `json:"text"`
-	Keymap                 KeymapConfig `json:"keymap"`
-	Phone                  PhoneConfig  `json:"phone"`
+	HistoryRetentionDays   int            `json:"history_retention_days"`
+	HistoryRedactAddresses bool           `json:"history_redact_addresses"`
+	ASR                    ASRConfig      `json:"asr"`
+	LLM                    LLMConfig      `json:"llm"`
+	Text                   TextConfig     `json:"text"`
+	Keymap                 KeymapConfig   `json:"keymap"`
+	Phone                  PhoneConfig    `json:"phone"`
+	Freefall               FreefallConfig `json:"freefall"`
+	ATVV                   ATVVConfig     `json:"atvv"`
 }
 
 var macPattern = regexp.MustCompile(`^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$`)
@@ -180,6 +182,8 @@ func Default() Config {
 		MaxClients:          4,
 		MaxUtteranceSeconds: core.DefaultUtteranceSeconds,
 	}
+	cfg.Freefall = DefaultFreefall()
+	cfg.ATVV = DefaultATVV()
 	cfg.Devices = []DeviceConfig{{
 		ID:      "rc003",
 		Name:    "Xiaomi Bluetooth Remote",
@@ -426,6 +430,10 @@ func (c Config) Clone() Config {
 	out.Keymap.AppRules = slices.Clone(c.Keymap.AppRules)
 	out.Text.Dictionary = slices.Clone(c.Text.Dictionary)
 	out.Text.Snippets = slices.Clone(c.Text.Snippets)
+	if c.Freefall.Overlay != nil {
+		overlay := *c.Freefall.Overlay
+		out.Freefall.Overlay = &overlay
+	}
 	return out
 }
 
@@ -518,6 +526,12 @@ func (c Config) Validate() error {
 	if err := c.validatePhone(); err != nil {
 		return err
 	}
+	if err := c.validateFreefall(); err != nil {
+		return err
+	}
+	if err := c.validateATVV(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -578,6 +592,8 @@ func Save(path string, cfg Config) error {
 	cfg.normalizeText()
 	cfg.normalizeKeymap()
 	cfg.normalizePhone()
+	cfg.normalizeFreefall()
+	cfg.normalizeATVV()
 	cfg.normalizeDevices()
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -603,5 +619,7 @@ func writeDefault(path string, cfg Config) error {
 	cfg.normalizeASR()
 	cfg.normalizeKeymap()
 	cfg.normalizePhone()
+	cfg.normalizeFreefall()
+	cfg.normalizeATVV()
 	return writeConfig(path, cfg)
 }

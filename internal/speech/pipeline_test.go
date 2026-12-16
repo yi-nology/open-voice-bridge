@@ -657,3 +657,52 @@ func TestTranscribeTreatsMissingRulesAsAnEmptyRulebook(t *testing.T) {
 		t.Fatalf("text = %q, want the recognised words untouched", transcript.Text)
 	}
 }
+
+func TestPipelineRoutesFreefallPrefixAndDirect(t *testing.T) {
+	rules, err := text.New(config.TextConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := &pipelineProbe{}
+	engine := &fakeEngine{result: asr.Result{Text: "小遥助手，打开设置", Provider: "fake"}}
+	p := buildPipeline(engine, rules, probe, true)
+
+	var routed []string
+	enabled := true
+	p.SetFreefall(
+		func() (bool, string) { return enabled, "小遥助手" },
+		func(text, prefix string) (string, string, bool) {
+			if len(text) > len(prefix) && text[:len(prefix)] == prefix {
+				return "send", "打开设置", true
+			}
+			return "", "", false
+		},
+		func(_ context.Context, action, arg string) error {
+			routed = append(routed, action+":"+arg)
+			return nil
+		},
+	)
+
+	tr, ok := p.Transcribe(context.Background(), utterance(oneSecond(), SourceRef{Kind: "remote"}))
+	if !ok || !tr.Freefall {
+		t.Fatalf("expected freefall routing, got tr=%+v ok=%v", tr, ok)
+	}
+	if len(routed) != 1 || routed[0] != "send:打开设置" {
+		t.Fatalf("routed = %v, want [send:打开设置]", routed)
+	}
+	if _, pasted := probe.snapshot(); len(pasted) != 0 {
+		t.Fatalf("must not paste freefall instruction, got %v", pasted)
+	}
+
+	// Direct routing (phone "AI 说话") skips prefix check and paste.
+	engine.result.Text = "搜索天气"
+	direct := utterance(oneSecond(), SourceRef{Kind: "phone"})
+	direct.FreefallDirect = true
+	tr2, ok := p.Transcribe(context.Background(), direct)
+	if !ok || !tr2.Freefall {
+		t.Fatalf("expected direct freefall routing, got tr=%+v ok=%v", tr2, ok)
+	}
+	if len(routed) != 2 || routed[1] != "send:搜索天气" {
+		t.Fatalf("routed = %v, want direct instruction", routed)
+	}
+}

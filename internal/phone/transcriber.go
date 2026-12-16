@@ -16,6 +16,8 @@ type UtteranceMeta struct {
 	// Truncated marks a capture that hit the server's time cap instead of
 	// ending on the user's release (DOM-09).
 	Truncated bool
+	// Target optionally routes this utterance directly (e.g. "freefall").
+	Target string
 }
 
 // UtteranceResult is the narrow answer the phone page needs echoed back. Only

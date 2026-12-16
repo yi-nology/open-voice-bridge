@@ -12,6 +12,7 @@ import (
 	apihandler "github.com/yi-nology/open-voice-bridge/biz/handler/api"
 	"github.com/yi-nology/open-voice-bridge/biz/handler/ui"
 	"github.com/yi-nology/open-voice-bridge/biz/service"
+	"github.com/yi-nology/open-voice-bridge/internal/config"
 	"github.com/yi-nology/open-voice-bridge/internal/core"
 	"github.com/yi-nology/open-voice-bridge/internal/history"
 	"github.com/yi-nology/open-voice-bridge/internal/input"
@@ -26,6 +27,7 @@ type Admin struct {
 	Stats         *history.Stats
 	Hub           *input.Hub
 	Phone         PhoneAdmin
+	Freefall      FreefallBackend
 	Addr          string
 	HelperSocket  string
 	Version       string
@@ -79,6 +81,9 @@ func (a Admin) deps() ui.Deps {
 		ApplyKeymapProfile:  svc.ApplyKeymapProfile,
 		SaveKeymapProfile:   svc.SaveKeymapProfile,
 		DeleteKeymapProfile: svc.DeleteKeymapProfile,
+		SayAllPresets:       svc.SayAllPresets,
+		ImportSayAllProfile: svc.ImportSayAllProfile,
+		ExportSayAllProfile: svc.ExportSayAllProfile,
 		ASRConfig:           svc.ASRConfig,
 		UpdateASRConfig:     svc.UpdateASRConfig,
 		TestASR:             svc.TestASR,
@@ -123,6 +128,7 @@ func (a Admin) deps() ui.Deps {
 		PhoneRevoke:           a.Phone.Revoke,
 		TextCommands:          svc.TextCommands,
 		UpdateTextCommands:    svc.UpdateTextCommands,
+		ImportSayAllSnippets:  svc.ImportSayAllSnippets,
 		PastePhrase:           svc.PastePhrase,
 		LLMAppRules:           svc.LLMAppRules,
 		UpdateLLMAppRules:     svc.UpdateLLMAppRules,
@@ -148,6 +154,20 @@ func (a Admin) deps() ui.Deps {
 		SetPhoneEnabled:  svc.SetPhoneEnabled,
 		PhonePowerKey:    svc.PhonePowerKey,
 		SetPhonePowerKey: svc.SetPhonePowerKey,
+		FreefallState:    func() core.FreefallStateView { return a.Freefall.State() },
+		FreefallSave: func(next config.FreefallConfig) error {
+			if err := svc.UpdateFreefallConfig(next); err != nil {
+				return err
+			}
+			return a.Freefall.UpdateConfig(svc.FreefallConfig())
+		},
+		FreefallCheck:    func() core.FreefallCheckView { return a.Freefall.Check() },
+		FreefallStart:    a.Freefall.Start,
+		FreefallSend:     a.Freefall.Send,
+		FreefallStop:     a.Freefall.Stop,
+		FreefallClear:    a.Freefall.Clear,
+		FreefallOverlay:  a.Freefall.Overlay,
+		FreefallSnapshot: func() core.FreefallSnapshot { return a.Freefall.Snapshot() },
 		HelperSocket:     a.HelperSocket,
 	}
 }

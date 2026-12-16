@@ -37,6 +37,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	ctx := r.Context()
+	ffEnabled := s.cfg.FreefallEnabled != nil && s.cfg.FreefallEnabled()
+	ffRunning := s.cfg.FreefallRunning != nil && s.cfg.FreefallRunning()
 	active.send(ctx, readyBody{
 		Type:            "ready",
 		DeviceID:        deviceID,
@@ -46,7 +48,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		// Asked of the injector rather than copied from ServerConfig: the same
 		// object decides whether a press passes, so the page cannot advertise
 		// a key the channel would then deny (R5, ARC-12).
-		AllowPower: s.injector.Allowed("power"),
+		AllowPower:      s.injector.Allowed("power"),
+		FreefallEnabled: ffEnabled,
+		FreefallRunning: ffRunning,
 	})
 	s.serveConn(ctx, conn, active)
 }
@@ -109,6 +113,10 @@ type controlMessage struct {
 	Format   string `json:"format,omitempty"`
 	Rate     int    `json:"rate,omitempty"`
 	Channels int    `json:"channels,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Target   string `json:"target,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Slot     int    `json:"slot,omitempty"`
 }
 
 func (s *Server) handleControl(ctx context.Context, active *activeConn, data []byte) {
@@ -126,6 +134,10 @@ func (s *Server) handleControl(ctx context.Context, active *activeConn, data []b
 		s.handleStart(ctx, active, msg)
 	case "end":
 		s.finishUtterance(ctx, active, false)
+	case "freefall":
+		s.handleFreefall(ctx, active, msg)
+	case "phrase":
+		s.handlePhrase(ctx, active, msg)
 	default:
 		active.send(ctx, errorFrame("bad_message", "unknown type"))
 	}

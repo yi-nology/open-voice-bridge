@@ -78,9 +78,10 @@ type ListeningEvent struct {
 // live state at subscribe time. Listening rides along only when the runtime
 // wires the mic-state seam — same key absence as the old merged map.
 type SnapshotEvent struct {
-	Event     string          `json:"event"` // "snapshot"
-	Capturing bool            `json:"capturing"`
-	Listening *ListeningState `json:"listening,omitempty"`
+	Event     string            `json:"event"` // "snapshot"
+	Capturing bool              `json:"capturing"`
+	Listening *ListeningState   `json:"listening,omitempty"`
+	Freefall  *FreefallSnapshot `json:"freefall,omitempty"`
 }
 
 func (TranscriptPartialEvent) sseEvent() {}
@@ -89,4 +90,5 @@ func (CommandEvent) sseEvent()           {}
 func (PhrasePickerEvent) sseEvent()      {}
 func (CommonPhraseEvent) sseEvent()      {}
 func (ListeningEvent) sseEvent()         {}
+func (FreefallEvent) sseEvent()          {}
 func (SnapshotEvent) sseEvent()          {}

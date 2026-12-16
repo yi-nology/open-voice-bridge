@@ -90,6 +90,13 @@ type Agent struct {
 	dictTruncated bool // the open capture hit its time cap (DOM-09)
 	maxSample     int
 
+	// ATVV keepalive & frame-stall watchdog state (GetSayAll/ATVVoice parity).
+	kaMu         sync.Mutex
+	kaStop       chan struct{}
+	kaLastFrame  time.Time
+	micStreaming bool
+	onMicState   func(state string)
+
 	pipeline *speech.Pipeline
 	speechQ  serialQueue
 
@@ -153,6 +160,7 @@ func (a *Agent) newPipeline() *speech.Pipeline {
 		PasteText:    paste.Injector(a.cfg.PasteBackend),
 		SendKeys:     paste.Key,
 		RewriteMode:  a.rewriteModeFor,
+		ActiveClass:  a.activeClassFor,
 		Sink:         a.recordTranscript,
 		ASRTimeout:   180 * time.Second,
 	})
@@ -164,11 +172,21 @@ func (a *Agent) newPipeline() *speech.Pipeline {
 func (a *Agent) Speech() *speech.Pipeline { return a.pipeline }
 
 // SetActiveClassFunc injects the foreground-window probe the app-aware
-// rewrite rules match against (S5).
+// rewrite rules (S5) and per-app dictionary rules match against.
 func (a *Agent) SetActiveClassFunc(f func() (string, error)) {
 	a.llmMu.Lock()
 	defer a.llmMu.Unlock()
 	a.fgClass = f
+}
+
+func (a *Agent) activeClassFor() (string, error) {
+	a.llmMu.RLock()
+	f := a.fgClass
+	a.llmMu.RUnlock()
+	if f == nil {
+		return "", nil
+	}
+	return f()
 }
 
 // SetRewriteRules installs the app-aware rewrite rules (S5).
@@ -204,6 +222,16 @@ func (a *Agent) rewriteModeFor() string {
 
 // SetStreamingSubtitles toggles live partial recognition (S6).
 func (a *Agent) SetStreamingSubtitles(on bool) { a.streaming.Store(on) }
+
+// SetFreefall wires optional voice-prefix routing to an external Freefall CLI
+// manager (colonelpanic8/freefall --interactive).
+func (a *Agent) SetFreefall(
+	cfg func() (enabled bool, prefix string),
+	match func(text, prefix string) (action, arg string, matched bool),
+	handle func(context.Context, string, string) error,
+) {
+	a.pipeline.SetFreefall(cfg, match, handle)
+}
 
 // startPartialLoop begins throttled partial recognition of the capture in
 // flight (S6). Each tick copies the freshest window of the buffer so the
@@ -413,6 +441,7 @@ func (a *Agent) Start(parent context.Context) error {
 
 func (a *Agent) Close(ctx context.Context) error {
 	a.stopPartialLoop()
+	a.stopAudioKeepAlive()
 	a.closeOnce.Do(func() {
 		if a.cancel != nil {
 			a.cancel()
@@ -511,19 +540,186 @@ func (a *Agent) watchF24() {
 }
 
 func (a *Agent) micOpen() {
+	_ = a.MicOpen()
+}
+
+// MicOpen sends ATVV MIC_OPEN over the active BLE link (used by HID voice key
+// and the optional Linux session D-Bus control service org.xiaoyao.Bridge1).
+func (a *Agent) MicOpen() error {
 	a.mu.Lock()
 	session := a.session
 	transport := a.transport
 	a.mu.Unlock()
 	if session == nil || transport == nil || session.Caps() == nil {
-		return
+		return oeerrors.New("ATVV remote not ready")
 	}
-	log.Info("HID voice key -> MIC_OPEN")
+	log.Info("HID/D-Bus voice key -> MIC_OPEN")
+	cmd := session.MicOpenCommand()
 	async.GoSafe(func() {
-		if err := transport.WriteTX(session.MicOpenCommand()); err != nil {
+		if err := transport.WriteTX(cmd); err != nil {
 			log.Warn("MIC_OPEN failed", "err", err)
 		}
 	})
+	return nil
+}
+
+// MicClose sends ATVV MIC_CLOSE and drains any open capture window.
+func (a *Agent) MicClose() error {
+	a.mu.Lock()
+	session := a.session
+	transport := a.transport
+	a.mu.Unlock()
+	a.releaseMic()
+	a.closeCapture()
+	if session == nil || transport == nil {
+		return oeerrors.New("ATVV remote not connected")
+	}
+	if closer, ok := session.(interface{ MicCloseCommand() []byte }); ok {
+		if err := transport.WriteTX(closer.MicCloseCommand()); err != nil {
+			return oeerrors.Wrap(err, "MIC_CLOSE")
+		}
+	}
+	return nil
+}
+
+// MicToggle toggles the remote microphone, returning the resulting state label.
+func (a *Agent) MicToggle() string {
+	if a.MicState() == "streaming" {
+		_ = a.MicClose()
+		return "closing"
+	}
+	if err := a.MicOpen(); err != nil {
+		return a.MicState()
+	}
+	return "opening"
+}
+
+// MicState returns one of "disconnected", "connected", "streaming" (matching
+// GetSayAll/ATVVoice's D-Bus State property).
+func (a *Agent) MicState() string {
+	a.mu.Lock()
+	connected := a.connected
+	a.mu.Unlock()
+	if !connected {
+		return "disconnected"
+	}
+	a.kaMu.Lock()
+	streaming := a.micStreaming
+	a.kaMu.Unlock()
+	if streaming {
+		return "streaming"
+	}
+	return "connected"
+}
+
+// OnMicStateChange installs a callback fired on ATVV mic state transitions.
+func (a *Agent) OnMicStateChange(fn func(state string)) {
+	a.kaMu.Lock()
+	a.onMicState = fn
+	a.kaMu.Unlock()
+}
+
+func (a *Agent) setMicStreaming(streaming bool) {
+	a.kaMu.Lock()
+	if a.micStreaming == streaming {
+		a.kaMu.Unlock()
+		return
+	}
+	a.micStreaming = streaming
+	cb := a.onMicState
+	a.kaMu.Unlock()
+	if cb != nil {
+		cb(a.MicState())
+	}
+}
+
+func (a *Agent) startAudioKeepAlive() {
+	a.stopAudioKeepAlive()
+	kaSec := a.cfg.ATVV.KeepAliveSeconds
+	ftSec := a.cfg.ATVV.FrameTimeoutSeconds
+	if kaSec <= 0 && ftSec <= 0 {
+		return
+	}
+	a.kaMu.Lock()
+	stop := make(chan struct{})
+	a.kaStop = stop
+	a.kaLastFrame = time.Now()
+	a.kaMu.Unlock()
+
+	var kaTicker *time.Ticker
+	var kaCh <-chan time.Time
+	if kaSec > 0 {
+		kaTicker = time.NewTicker(time.Duration(kaSec) * time.Second)
+		kaCh = kaTicker.C
+	}
+	var ftTicker *time.Ticker
+	var ftCh <-chan time.Time
+	if ftSec > 0 {
+		ftTicker = time.NewTicker(time.Second)
+		ftCh = ftTicker.C
+	}
+	a.wg.Add(1)
+	async.GoSafe(func() {
+		defer a.wg.Done()
+		if kaTicker != nil {
+			defer kaTicker.Stop()
+		}
+		if ftTicker != nil {
+			defer ftTicker.Stop()
+		}
+		ftDur := time.Duration(ftSec) * time.Second
+		for {
+			select {
+			case <-a.ctx.Done():
+				return
+			case <-stop:
+				return
+			case <-kaCh:
+				a.mu.Lock()
+				sess := a.session
+				tr := a.transport
+				a.mu.Unlock()
+				if tr == nil || sess == nil {
+					continue
+				}
+				if kaSess, ok := sess.(interface{ KeepAliveCommand() []byte }); ok {
+					if cmd := kaSess.KeepAliveCommand(); len(cmd) > 0 {
+						if err := tr.WriteTX(cmd); err != nil {
+							log.Debug("ATVV keepalive failed", "err", err)
+						}
+					}
+				}
+			case <-ftCh:
+				a.kaMu.Lock()
+				idle := time.Since(a.kaLastFrame)
+				a.kaMu.Unlock()
+				if idle >= ftDur {
+					log.Warn("ATVV audio frame timeout; closing capture", "idle", idle.Round(time.Second))
+					a.stopAudioKeepAlive()
+					a.releaseMic()
+					a.closeCapture()
+					a.setMicStreaming(false)
+					return
+				}
+			}
+		}
+	})
+}
+
+func (a *Agent) touchAudioFrame() {
+	a.kaMu.Lock()
+	a.kaLastFrame = time.Now()
+	a.kaMu.Unlock()
+}
+
+func (a *Agent) stopAudioKeepAlive() {
+	a.kaMu.Lock()
+	stop := a.kaStop
+	a.kaStop = nil
+	a.kaMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
 }
 
 func (a *Agent) connectLoop() {
@@ -631,6 +827,7 @@ func (a *Agent) SetAddress(address string) error {
 
 func (a *Agent) markDisconnected() {
 	a.stopPartialLoop()
+	a.stopAudioKeepAlive()
 	// A capture cut short by a disconnect never reaches the audio-stop path, but
 	// the samples in hand are words the user already spoke, so they are
 	// transcribed before the claim drops (I5). During shutdown the request would
@@ -641,6 +838,7 @@ func (a *Agent) markDisconnected() {
 	// The claim has to go here either way, or phones would find the microphone
 	// busy forever.
 	a.releaseMic()
+	a.setMicStreaming(false)
 	a.mu.Lock()
 	a.connected = false
 	a.ready = false
@@ -691,6 +889,8 @@ func (a *Agent) handleControl(data []byte) {
 		a.acquireMic()
 		a.resetDictation()
 		a.startPartialLoop()
+		a.setMicStreaming(true)
+		a.startAudioKeepAlive()
 	case atvv.EventAudioStartDup:
 		// The device started a new capture without our seeing an audio-stop, so
 		// the buffered samples belong to the previous sentence. Drain them here
@@ -698,8 +898,11 @@ func (a *Agent) handleControl(data []byte) {
 		// utterance (DOM-03).
 		log.Info("duplicate audio start -> closing the open capture")
 		a.closeCapture()
+		a.touchAudioFrame()
 	case atvv.EventAudioStop:
 		log.Info("audio stream stopped")
+		a.stopAudioKeepAlive()
+		a.setMicStreaming(false)
 		a.releaseMic()
 		a.closeCapture()
 	}
@@ -712,9 +915,13 @@ func (a *Agent) handleAudio(data []byte) {
 	if session == nil {
 		return
 	}
+	a.touchAudioFrame()
 	samples := session.HandleAudio(data)
 	if len(samples) == 0 {
 		return
+	}
+	if a.cfg.ATVV.GainDB > 0 || a.cfg.ATVV.LowpassHz > 0 {
+		samples = atvv.ConditionSamples(samples, a.cfg.ATVV.GainDB, a.cfg.ATVV.LowpassHz, session.SampleRate())
 	}
 	a.audioMu.Lock()
 	sink := a.audio

@@ -12,6 +12,7 @@ import (
 
 	"github.com/yi-nology/open-voice-bridge/internal/config"
 	"github.com/yi-nology/open-voice-bridge/internal/core"
+	"github.com/yi-nology/open-voice-bridge/internal/freefall"
 )
 
 // configChecks covers the phone listener and the two TCP surfaces (OPS-04):
@@ -70,4 +71,24 @@ func portCheck(label, addr string) []check {
 	}
 	return []check{warn(label+" port "+port+" is taken by another process",
 		"lsof -i :"+port)}
+}
+
+// freefallChecks reports whether the optional external Freefall CLI bridge has
+// its binary, sibling freefall-rtc worker, and Codex credentials ready.
+// Warnings only: Freefall is opt-in and never blocks core dictation (OPS-06).
+func freefallChecks(cfg config.Config) []check {
+	if !cfg.Freefall.Enabled {
+		return nil
+	}
+	res := freefall.Check(cfg.Freefall)
+	if res.OK {
+		return []check{ok("freefall CLI ready (" + res.ResolvedBinary + ", auth=" + res.AuthSource + ", mode=" + cfg.Freefall.Mode + ")")}
+	}
+	if !res.BinaryOK {
+		return []check{warn("freefall enabled: "+res.Detail, "https://github.com/colonelpanic8/freefall/releases")}
+	}
+	if !res.RTCOK {
+		return []check{warn("freefall enabled: "+res.Detail, "keep freefall and freefall-rtc in the same directory")}
+	}
+	return []check{warn("freefall enabled: "+res.Detail, "freefall --login")}
 }

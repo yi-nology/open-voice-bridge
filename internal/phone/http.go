@@ -21,6 +21,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/phone/pair", s.handlePair)
 	mux.HandleFunc("/api/phone/ticket", s.handleTicket)
 	mux.HandleFunc("/api/phone/ping", s.handlePing)
+	mux.HandleFunc("/api/phone/phrases", s.handlePhrases)
 	mux.HandleFunc("/ws/phone", s.handleWS)
 	mux.HandleFunc("/phone", s.handlePhonePage)
 	mux.HandleFunc("/phone/app.js", s.servePhoneAsset("phone_app.js", "text/javascript; charset=utf-8"))

@@ -332,8 +332,12 @@ func (s *Session) HandleAudio(payload []byte) []int16 {
 func (s *Session) MicOpenCommand() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.micOpenLocked()
+}
+
+func (s *Session) micOpenLocked() []byte {
 	if s.version >= 0x0100 {
-		return []byte{0x0C, 0x00}
+		return []byte{TxMicOpen, 0x00}
 	}
-	return []byte{0x0C, 0x00, 0x00}
+	return []byte{TxMicOpen, 0x00, 0x00}
 }

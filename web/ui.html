@@ -41,6 +41,7 @@
         <button class="side-item" data-cfg="llm"><svg><use href="#ic-spark"/></svg>文本模型</button>
         <button class="side-item" data-cfg="text"><svg><use href="#ic-text"/></svg>词典短语</button>
         <button class="side-item" data-cfg="paste"><svg><use href="#ic-paste"/></svg>粘贴注入</button>
+        <button class="side-item" data-cfg="freefall"><svg><use href="#ic-spark"/></svg>AI 助手</button>
         <button class="tab-btn" data-tab="subtitle"><svg><use href="#ic-cc"/></svg>字幕</button>
         <button class="tab-btn" data-tab="history"><svg><use href="#ic-history"/></svg>历史</button>
         <button class="tab-btn" data-tab="permissions"><svg><use href="#ic-shield"/></svg>权限</button>
@@ -128,8 +129,16 @@
         <div class="actions" style="margin-top:8px">
           <button id="profile-save" class="btn small">保存为预设</button>
           <button id="profile-delete" class="btn small">删除预设</button>
+          <select id="sayall-preset-select" title="SayAll 10 键方案模板" aria-label="SayAll 10 键方案模板" style="min-width:150px">
+            <option value="">套用 SayAll 10 键方案…</option>
+          </select>
+          <button id="sayall-preset-apply" class="btn small">套用</button>
+          <button id="sayall-import-btn" class="btn small">导入 .sayall</button>
+          <button id="sayall-export-btn" class="btn small">导出 .sayall</button>
+          <input type="file" id="sayall-import-file" accept=".sayall,application/json" hidden>
         </div>
-        <p class="note">提示：修改按键会保存为「自定义」预设，不会改动内置预设；可用「保存为预设」另存命名方案。电源键设为「原生」会触发系统关机，建议保持 Escape 或无动作。<br>组合动作支持 <code>seq(步骤, …)</code>：单键、<code>macro(左ctrl+c)</code>、毫秒延时，以及 <code>open(应用名)</code>（启动程序）与 <code>type(文本)</code>（输入一段文字），例如 <code>seq(open(firefox), 200, type(你好))</code>。</p>
+        <div id="sayall-msg" class="msg"></div>
+        <p class="note">提示：修改按键会保存为「自定义」预设，不会改动内置预设；可用「保存为预设」另存命名方案。电源键设为「原生」会触发系统关机，建议保持 Escape 或无动作。<br>支持单键多手势：用 <code>double(动作)</code>（双击）、<code>long(动作)</code>（长按），或用 <code>esc | double(phrase1) | long(seq(freefall(toggle)))</code> 把单击/双击/长按绑到同一按键。组合动作支持 <code>seq(步骤, …)</code>：单键、<code>macro(左ctrl+c)</code>、毫秒延时，以及 <code>open(应用名)</code>（启动程序）、<code>type(文本)</code>（输入一段文字）与 <code>freefall(toggle|start|stop|clear)</code>（控制外部 AI 助手）。</p>
         <pre id="config-preview" class="config" style="display:none"></pre>
       </div>
     </div>
@@ -303,6 +312,51 @@
       <p class="note" id="paste-status">切换注入通路后需要重启服务：<code id="paste-restart-cmd">systemctl --user restart xiaoyao.service</code></p>
     </div>
     </div>
+    <div id="cfg-freefall" class="cfg-panel">
+    <div class="card">
+      <h3>AI 助手（Freefall / Skydive）</h3>
+      <p class="sub">以外部 CLI 子进程方式桥接 <code>colonelpanic8/freefall</code>（<code>--interactive</code> 模式），复用遥控器与手机麦克风将识别指令发送给 Skydive，回复同步显示在字幕页和手机端。普通语音听写照常粘贴，不受影响。</p>
+      <div class="model-grid">
+        <label class="check-line wide"><input id="freefall-enabled" type="checkbox"> 启用外部 Freefall CLI 桥接（默认关闭）</label>
+        <label>Binary 路径<input id="freefall-binary" placeholder="freefall（支持 ~/ 开头路径）"></label>
+        <label>桌面模式
+          <select id="freefall-mode">
+            <option value="linux">linux（Hyprland / Sway / Niri / KDE / GNOME / X11）</option>
+            <option value="windows">windows</option>
+            <option value="android">android（ADB）</option>
+            <option value="sandbox">sandbox（离线内置沙箱）</option>
+          </select>
+        </label>
+        <label>语音触发前缀<input id="freefall-prefix" placeholder="小遥助手（说「小遥助手，…」直发 AI；留空关闭）"></label>
+        <label>单次会话超时（秒）<input id="freefall-timeout" type="number" min="0" max="3600" value="120" placeholder="120（0 = 不限）"></label>
+        <label class="check-line"><input id="freefall-overlay" type="checkbox" checked> 启用桌面透明批注层（取消则传 <code>--no-overlay</code>）</label>
+        <label class="check-line"><input id="freefall-play-audio" type="checkbox"> 播放远程语音回复（<code>--play-audio</code>）</label>
+        <label class="wide">额外上下文指令（--context，可选）<textarea id="freefall-context" rows="2" placeholder="例如：回答尽量简短，关闭窗口前先确认。"></textarea></label>
+      </div>
+      <div class="actions">
+        <button id="btn-freefall-save" class="btn primary">保存配置</button>
+        <button id="btn-freefall-check" class="btn">检查本机环境</button>
+      </div>
+      <div id="freefall-config-msg" class="msg"></div>
+    </div>
+    <div class="card" style="margin-top:16px;">
+      <div class="panel-head" style="margin-bottom:10px">
+        <div>
+          <h3>会话控制与联调</h3>
+          <p>发送指令时若会话未启动会自动拉起 Freefall；停止会依次发送 <code>/quit</code> 与中断信号，释放桌面输入并清屏。</p>
+        </div>
+        <div class="spacer"></div>
+        <span id="ff-status-pill" class="sub">未启动</span>
+      </div>
+      <div class="actions" style="margin-top:0">
+        <input id="ff-prompt" placeholder="输入自然语言指令，例如：帮我打开浏览器搜索天气" style="flex:1;min-width:220px">
+        <button id="btn-ff-send" class="btn primary">发送 / 启动</button>
+        <button id="btn-ff-clear" class="btn">清屏</button>
+        <button id="btn-ff-stop" class="btn warn">结束会话</button>
+      </div>
+      <div id="ff-last-reply" class="sub" style="margin-top:10px;white-space:pre-wrap"></div>
+    </div>
+    </div>
     <div id="cfg-text" class="cfg-panel">
     <div class="card">
       <h3>个人词典与语音短语</h3>
@@ -313,6 +367,7 @@
       <h4 style="margin:14px 0 0;font-size:12px;">语音短语</h4>
       <div id="snippet-list" class="rule-list"></div>
       <button id="snippet-add" class="btn small">新增短语</button>
+      <button id="snippet-import-sayall" class="btn small" style="margin-left:6px">导入 SayAll 12 条常用语</button>
       <h4 style="margin:18px 0 0;font-size:12px;">语音命令</h4>
       <p class="sub">整句正好说中命令词时执行快捷键而不是上屏（如「复制」→ Ctrl+C）。默认关闭；开启后这些词不再作为听写文本。</p>
       <label class="check-line"><input id="commands-enabled" type="checkbox"> 启用语音命令</label>
@@ -377,6 +432,10 @@
         <button class="btn small" id="mcp-create">创建授权</button>
       </div>
       <pre id="mcp-snippet" class="sub" style="display:none;white-space:pre-wrap;background:var(--panel2);border-radius:8px;padding:10px;margin-top:10px;"></pre>
+      <div id="mcp-codex-wrap" style="display:none;margin-top:8px">
+        <div class="sub" style="margin-bottom:4px">Codex CLI 配置片段（TOML）：</div>
+        <pre id="mcp-codex-snippet" class="sub" style="white-space:pre-wrap;background:var(--panel2);border-radius:8px;padding:10px;"></pre>
+      </div>
       <div class="sub" id="mcp-msg" style="margin-top:8px;"></div>
       <div id="mcp-token-list" style="margin-top:10px;"></div>
     </div>
@@ -422,6 +481,14 @@
         <button id="lookback-recover" class="btn small">识别刚才</button>
       </div>
       <div id="wake-cost-hint" class="msg warn" hidden></div>
+      <div id="subtitle-freefall-bar" class="check-line" style="margin:0 0 10px;flex-wrap:wrap" hidden>
+        <span class="subtitle-title" style="font-size:13px">AI 助手</span>
+        <span id="subtitle-ff-status" class="sub">未启动</span>
+        <input id="subtitle-ff-input" placeholder="发送 AI 指令（或说「小遥助手，…」）" style="flex:1;min-width:200px">
+        <button id="subtitle-ff-send" class="btn small primary">发送</button>
+        <button id="subtitle-ff-clear" class="btn small">清屏</button>
+        <button id="subtitle-ff-stop" class="btn small">结束</button>
+      </div>
       <div id="subtitle-msg" class="msg" style="margin:2px 0 8px"></div>
       <div id="subtitle-scene" class="subtitle-scene">
         <span class="subtitle-orb a"></span>

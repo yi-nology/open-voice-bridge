@@ -38,6 +38,9 @@ type Deps struct {
 	ApplyKeymapProfile    func(context.Context, string) (core.HelperResponse, error)
 	SaveKeymapProfile     func(context.Context, string, map[string]string) (core.HelperResponse, error)
 	DeleteKeymapProfile   func(context.Context, string) error
+	SayAllPresets         func() []config.SayAllPreset
+	ImportSayAllProfile   func(context.Context, []byte) (core.HelperResponse, error)
+	ExportSayAllProfile   func(string) ([]byte, error)
 	ASRConfig             func(context.Context) config.ASRConfigView
 	UpdateASRConfig       func(context.Context, config.ASRConfig) error
 	TestASR               func(context.Context, string) []asr.Diagnostic
@@ -77,6 +80,7 @@ type Deps struct {
 	SetPhonePowerKey      func(bool) error
 	TextCommands          func() (bool, map[string]string)
 	UpdateTextCommands    func(bool, map[string]string) error
+	ImportSayAllSnippets  func() (int, error)
 	PastePhrase           func(int) (string, bool)
 	LLMAppRules           func() []config.AppRewriteRule
 	UpdateLLMAppRules     func([]config.AppRewriteRule) error
@@ -92,6 +96,15 @@ type Deps struct {
 	LookbackConfig        func() (bool, int)
 	SetLookback           func(bool, int) error
 	RecoverLookback       func(int) bool
+	FreefallState         func() core.FreefallStateView
+	FreefallSave          func(config.FreefallConfig) error
+	FreefallCheck         func() core.FreefallCheckView
+	FreefallStart         func(context.Context, string) error
+	FreefallSend          func(context.Context, string) error
+	FreefallStop          func(context.Context) error
+	FreefallClear         func(context.Context) error
+	FreefallOverlay       func(context.Context, bool) error
+	FreefallSnapshot      func() core.FreefallSnapshot
 	HelperSocket          string
 }
 
@@ -239,6 +252,10 @@ func (s *Server) registerClient(client *sseClient) core.SnapshotEvent {
 	if s.deps.SnapshotState != nil {
 		state := s.deps.SnapshotState()
 		snap.Listening = &state
+	}
+	if s.deps.FreefallSnapshot != nil {
+		ff := s.deps.FreefallSnapshot()
+		snap.Freefall = &ff
 	}
 	return snap
 }

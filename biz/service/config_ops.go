@@ -8,6 +8,7 @@ import (
 	"github.com/yi-nology/open-voice-bridge/internal/config"
 	"github.com/yi-nology/open-voice-bridge/internal/core"
 	"github.com/yi-nology/open-voice-bridge/internal/fsutil"
+	"github.com/yi-nology/open-voice-bridge/internal/remap"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,6 +132,65 @@ func (s *Service) UpdateTextConfig(ctx context.Context, next config.TextConfig) 
 	s.cfgMu.Unlock()
 	s.agent.SetTextRules(rules)
 	return nil
+}
+
+// TextSnippets returns a copy of the configured common phrases in slot order.
+func (s *Service) TextSnippets() []config.Snippet {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return append([]config.Snippet(nil), s.cfg.Text.Snippets...)
+}
+
+// ImportSayAllSnippets appends the 12 built-in SayAll AI collaboration phrases
+// without overwriting any user-authored phrases and persists the result.
+func (s *Service) ImportSayAllSnippets() (int, error) {
+	s.cfgMu.RLock()
+	next := s.cfg.Text
+	next.Snippets = append([]config.Snippet(nil), s.cfg.Text.Snippets...)
+	s.cfgMu.RUnlock()
+
+	merged, added := config.MergeSayAllSnippets(next.Snippets)
+	if added == 0 {
+		return 0, nil
+	}
+	next.Snippets = merged
+	if err := s.UpdateTextConfig(context.Background(), next); err != nil {
+		return 0, err
+	}
+	return added, nil
+}
+
+// SayAllPresets returns the built-in 10-key presets (GetSayAll/sayall-market parity).
+func (s *Service) SayAllPresets() []config.SayAllPreset {
+	return config.SayAllBuiltinPresets()
+}
+
+// ImportSayAllProfile parses a `.sayall` transfer package, saves it as a named
+// custom keymap profile, and activates it.
+func (s *Service) ImportSayAllProfile(ctx context.Context, data []byte) (core.HelperResponse, error) {
+	imported, err := remap.ImportSayAllPackage(data)
+	if err != nil {
+		return core.HelperResponse{}, err
+	}
+	mapping := core.CopyMapping(imported.Mapping)
+	mapping["__name__"] = imported.Name
+	return s.SaveKeymapProfile(ctx, imported.ID, mapping)
+}
+
+// ExportSayAllProfile exports one saved keymap profile as a portable
+// `sayall-transfer 1.0` `.sayall` JSON document.
+func (s *Service) ExportSayAllProfile(profileID string) ([]byte, error) {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	id := profileID
+	if id == "" {
+		id = s.cfg.Keymap.Profile
+	}
+	mapping, ok := s.cfg.Keymap.Profiles[id]
+	if !ok {
+		return nil, oeerrors.Newf("keymap profile %q not found", id)
+	}
+	return remap.ExportSayAllPackage(id, id, mapping)
 }
 
 // SetLookback saves the 回眸 settings and applies them live. Disabling
