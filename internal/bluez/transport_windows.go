@@ -300,6 +300,13 @@ func findPowerShell() (string, error) {
 	return "", oeerrors.New("powershell.exe not found (required for Windows WinRT BLE GATT)")
 }
 
+type winRTDeviceInfo struct {
+	Address   string `json:"address"`
+	Name      string `json:"name"`
+	Connected bool   `json:"connected"`
+	Paired    bool   `json:"paired"`
+}
+
 func runWinRTList(ctx context.Context) ([]winRTDeviceInfo, error) {
 	psBin, err := findPowerShell()
 	if err != nil {

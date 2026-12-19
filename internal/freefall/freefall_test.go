@@ -334,7 +334,7 @@ func TestToggleStartsAndStopsAtomically(t *testing.T) {
 	cfg := config.DefaultFreefall()
 	cfg.Enabled = true
 	cfg.TimeoutSeconds = 0 // verify 0 (no timeout) is preserved
-	var seenTimeout int = -1
+	seenTimeout := -1
 	mgr := NewWithCommandBuilder(cfg, nil, func(c config.FreefallConfig, _ string) *exec.Cmd {
 		seenTimeout = c.TimeoutSeconds
 		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperFreefallProcess$")

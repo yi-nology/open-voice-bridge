@@ -35,7 +35,7 @@ func TestPhoneFreefallControlAndBroadcast(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial ws: %v", err)
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 
 	// Ready frame advertises freefall_enabled.
 	ready := readMessage(t, ctx, conn)

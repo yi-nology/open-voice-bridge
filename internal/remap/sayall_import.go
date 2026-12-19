@@ -133,7 +133,7 @@ func ImportSayAllPackage(data []byte) (ImportedSayAllProfile, error) {
 		}
 	}
 
-	var singles, doubles, longs map[string]string = map[string]string{}, map[string]string{}, map[string]string{}
+	singles, doubles, longs := map[string]string{}, map[string]string{}, map[string]string{}
 	var skipped []string
 	for _, b := range pkg.Profile.Bindings {
 		key, ok := normalizeSayAllKey(b.ControlID)
