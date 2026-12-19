@@ -69,6 +69,20 @@ button:active { transform: scale(.97); border-color: var(--blue); }
 .toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; padding: 12px 18px; background: rgba(20, 28, 48, 0.82); border: 1px solid var(--edge); border-radius: 12px; transition: opacity 180ms, transform 180ms; font-size: 14px; backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
+.freefall-box { margin: 14px 0; padding: 12px; border: 1px solid var(--edge); border-radius: 12px; background: var(--card); }
+.freefall-head { display: flex; justify-content: space-between; align-items: center; margin: 0 0 8px; }
+.freefall-title { font-size: 13px; }
+.freefall-status { margin: 0; text-align: right; }
+.freefall-reply { font-size: 13px; margin: 0 0 8px; }
+.freefall-row { margin: 0 0 6px; }
+.ff-talk-btn { grid-column: 1 / -1; width: 100%; }
+.phrases-sheet { margin: 0 auto 20px; }
+.phrases-head { display: flex; justify-content: space-between; align-items: center; margin: 0 0 8px; }
+.phrases-close { min-height: 36px; padding: 4px 12px; font-size: 13px; }
+.phrases-hint { margin: 0 0 8px; text-align: left; }
+.phrases-list { display: flex; flex-direction: column; gap: 6px; }
+.phrases-item { text-align: left; padding: 10px 12px; font-size: 14px; }
+
 @media (orientation: landscape) {
   .panel { max-width: none; display: grid; grid-template-columns: 320px 1fr; gap: 20px; align-items: start; }
   .panel > .level, .panel > .transcript, .panel > .talk { grid-column: 1; }

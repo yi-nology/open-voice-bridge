@@ -34,14 +34,14 @@ func Check(cfg config.FreefallConfig) core.FreefallCheckView {
 			rtcName = "freefall-rtc.exe"
 		}
 		sibling := filepath.Join(filepath.Dir(resolved), rtcName)
-		if info, statErr := os.Stat(sibling); statErr == nil && !info.IsDir() {
+		if isExecutableFile(sibling) {
 			view.RTCSibling = sibling
 			view.RTCOK = true
 		} else if p, lookErr := exec.LookPath(rtcName); lookErr == nil {
 			view.RTCSibling = p
 			view.RTCOK = true
 		} else {
-			view.Detail = "找到 freefall，但未找到同目录的 " + rtcName + "（解压发布包时请保持两个二进制同目录）"
+			view.Detail = "找到 freefall，但未找到同目录的 " + rtcName + "（解压发布包时请保持两个二进制同目录且具备可执行权限）"
 		}
 	}
 
@@ -61,6 +61,17 @@ func resolveBinary(binary string) (string, error) {
 		return exec.LookPath(expanded)
 	}
 	return exec.LookPath(binary)
+}
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return info.Mode()&0o111 != 0
 }
 
 // checkCodexAuth checks only for existence of credentials, never reading the

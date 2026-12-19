@@ -1,6 +1,10 @@
 package atvv
 
-import "math"
+import (
+	"math"
+
+	"github.com/yi-nology/open-voice-bridge/internal/core"
+)
 
 const (
 	TxGetCaps   = 0x0A
@@ -17,10 +21,19 @@ func (s *Session) Version() int {
 	return s.version
 }
 
+// CloseMic marks the active audio stream closed (e.g. after host-initiated
+// MIC_CLOSE via D-Bus or frame-timeout watchdog).
+func (s *Session) CloseMic() {
+	s.mu.Lock()
+	s.micOpen = false
+	s.accumulator.Reset()
+	s.mu.Unlock()
+}
+
 // KeepAliveCommand returns the TX payload that resets the remote's hardware
 // audio-transfer timeout (typically 15–60 s).
 //   - ATVV v1.0+: MIC_EXTEND [0x0E, stream_id] (silent, does not reset stream).
-//   - ATVV v0.4:  falls back to MIC_OPEN because v0.4 has no MIC_EXTEND.
+//   - ATVV v0.4:  falls back to MIC_OPEN with the negotiated codec byte.
 func (s *Session) KeepAliveCommand() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -43,15 +56,22 @@ func (s *Session) MicCloseCommand() []byte {
 	return []byte{TxMicClose}
 }
 
-// ConditionSamples applies optional gain (in dB) and a single-pole low-pass
-// filter to decoded PCM16 samples. Zero gain and zero lowpassHz return samples
-// unchanged with zero allocations.
-func ConditionSamples(samples []int16, gainDB float64, lowpassHz, rate int) []int16 {
-	if len(samples) == 0 || (gainDB == 0 && lowpassHz <= 0) {
-		return samples
-	}
+// AudioConditioner applies optional gain (dB) and a stateful single-pole IIR
+// low-pass filter across BLE notification chunks so packet boundaries never
+// introduce step discontinuities. Call Reset() on EventAudioStart.
+type AudioConditioner struct {
+	gainDB     float64
+	lowpassHz  int
+	rate       int
+	gain       float64
+	alpha      float64
+	hasPrev    bool
+	prevSample float64
+}
+
+func NewAudioConditioner(gainDB float64, lowpassHz, rate int) *AudioConditioner {
 	if rate <= 0 {
-		rate = 8000
+		rate = core.SampleRate
 	}
 	if lowpassHz >= rate/2 {
 		lowpassHz = 0
@@ -66,19 +86,40 @@ func ConditionSamples(samples []int16, gainDB float64, lowpassHz, rate int) []in
 		dt := 1.0 / float64(rate)
 		alpha = dt / (rc + dt)
 	}
+	return &AudioConditioner{
+		gainDB:    gainDB,
+		lowpassHz: lowpassHz,
+		rate:      rate,
+		gain:      gain,
+		alpha:     alpha,
+	}
+}
+
+func (c *AudioConditioner) Reset() {
+	if c == nil {
+		return
+	}
+	c.hasPrev = false
+	c.prevSample = 0
+}
+
+func (c *AudioConditioner) Process(samples []int16) []int16 {
+	if c == nil || len(samples) == 0 || (c.gainDB == 0 && c.lowpassHz <= 0) {
+		return samples
+	}
 	out := make([]int16, len(samples))
-	var prev float64
 	for i, s := range samples {
 		v := float64(s)
-		if lowpassHz > 0 {
-			if i == 0 {
-				prev = v
+		if c.lowpassHz > 0 {
+			if !c.hasPrev {
+				c.prevSample = v
+				c.hasPrev = true
 			} else {
-				prev += alpha * (v - prev)
+				c.prevSample += c.alpha * (v - c.prevSample)
 			}
-			v = prev
+			v = c.prevSample
 		}
-		v *= gain
+		v *= c.gain
 		if v > 32767 {
 			v = 32767
 		} else if v < -32768 {
@@ -87,4 +128,13 @@ func ConditionSamples(samples []int16, gainDB float64, lowpassHz, rate int) []in
 		out[i] = int16(math.Round(v))
 	}
 	return out
+}
+
+// ConditionSamples applies optional gain (in dB) and a single-pole low-pass
+// filter to a standalone PCM16 slice. Default rate is core.SampleRate.
+func ConditionSamples(samples []int16, gainDB float64, lowpassHz, rate int) []int16 {
+	if len(samples) == 0 || (gainDB == 0 && lowpassHz <= 0) {
+		return samples
+	}
+	return NewAudioConditioner(gainDB, lowpassHz, rate).Process(samples)
 }

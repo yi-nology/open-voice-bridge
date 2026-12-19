@@ -84,6 +84,18 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) (err error
 		}
 		var msg rpcMessage
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			fail := rpcFailure{
+				JSONRPC: "2.0",
+				ID:      nil,
+				Error:   rpcErrorBody{Code: -32700, Message: "parse error: invalid JSON"},
+			}
+			data, _ := json.Marshal(fail)
+			if _, err := writer.Write(append(data, '\n')); err != nil {
+				return err
+			}
+			if err := writer.Flush(); err != nil {
+				return err
+			}
 			continue
 		}
 		if msg.ID == nil {
@@ -294,12 +306,12 @@ func (s *Server) callTool(ctx context.Context, msg rpcMessage) any {
 			vals.Set("ended_at_before", strings.TrimSpace(before))
 		}
 		if order, _ := args["order"].(string); strings.TrimSpace(order) != "" {
-			vals.Set("order", strings.TrimSpace(order))
+			vals.Set("order", normalizeOrderArg(order))
 		}
 		if cursor, _ := args["cursor"].(string); strings.TrimSpace(cursor) != "" {
 			vals.Set("cursor", strings.TrimSpace(cursor))
 		}
-		payload, err = s.fetch(ctx, "/api/agent/history", vals)
+		payload, err = s.fetchTool(ctx, "/api/agent/history", name, vals)
 	default:
 		return toolError(msg.ID, "unknown tool: "+name)
 	}
@@ -317,10 +329,26 @@ func (s *Server) callTool(ctx context.Context, msg rpcMessage) any {
 }
 
 func limitArg(args map[string]any) string {
-	if value, ok := args["limit"].(float64); ok && value > 0 {
-		return strconv.Itoa(int(value))
+	if value, ok := args["limit"].(float64); ok {
+		n := int(value)
+		if n < 1 {
+			n = 1
+		}
+		if n > 500 {
+			n = 500
+		}
+		return strconv.Itoa(n)
 	}
 	return "20"
+}
+
+func normalizeOrderArg(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "asc", "ascending":
+		return "asc"
+	default:
+		return "desc"
+	}
 }
 
 func toolError(id any, message string) any {
@@ -335,6 +363,10 @@ func toolError(id any, message string) any {
 // comes back raw: the tool result re-serves it verbatim (no decode/re-encode
 // round trip), and Verify decodes just the field it needs.
 func (s *Server) fetch(ctx context.Context, path string, query url.Values) (json.RawMessage, error) {
+	return s.fetchTool(ctx, path, "", query)
+}
+
+func (s *Server) fetchTool(ctx context.Context, path, tool string, query url.Values) (json.RawMessage, error) {
 	endpoint := s.baseURL + path
 	if len(query) > 0 {
 		endpoint += "?" + query.Encode()
@@ -344,6 +376,9 @@ func (s *Server) fetch(ctx context.Context, path string, query url.Values) (json
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.token)
+	if tool != "" {
+		req.Header.Set("X-MCP-Tool", tool)
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return nil, err

@@ -9,6 +9,8 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -232,8 +234,39 @@ func ClientConfigSnippet(label, binary, token string) ClientConfig {
 		MCPServers: map[string]MCPServerStanza{
 			label: {Command: binary, Args: []string{"mcp", "--token", token}},
 		},
-		CodexTOML: fmt.Sprintf("[mcp_servers.%s]\ncommand = %q\nargs = [\"mcp\", \"--token\", %q]\n", safeName, binary, token),
+		CodexTOML: fmt.Sprintf("[mcp_servers.%s]\ncommand = %s\nargs = [\"mcp\", \"--token\", %s]\n", safeName, tomlQuote(binary), tomlQuote(token)),
 	}
+}
+
+func tomlQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04X`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func sanitizeTOMLKey(label string) string {
@@ -247,7 +280,8 @@ func sanitizeTOMLKey(label string) string {
 	}
 	out := strings.Trim(b.String(), "_")
 	if out == "" {
-		return "xiaoyao"
+		sum := sha256.Sum256([]byte(label))
+		return "xiaoyao_" + hex.EncodeToString(sum[:4])
 	}
 	return out
 }

@@ -48,6 +48,14 @@ func ParseLine(raw string) (LineEvent, bool) {
 	}
 }
 
+// sanitizeInstruction collapses embedded CR/LF into single spaces so multi-line
+// user input can never inject extra slash commands (/quit, /overlay) onto
+// freefall --interactive's line-delimited stdin.
+func sanitizeInstruction(text string) string {
+	fields := strings.Fields(text)
+	return strings.Join(fields, " ")
+}
+
 // ParseVoiceCommand checks whether an utterance starts with the configured
 // Freefall prefix (e.g. "小遥助手") and classifies the command:
 //   - action "stop": stop the active session ("退出", "停止", "关闭", "")
@@ -71,11 +79,11 @@ func ParseVoiceCommand(text, prefix string) (action, arg string, matched bool) {
 	case "清屏", "清除标注", "clear":
 		return "clear", "", true
 	default:
-		return "send", rest, true
+		return "send", sanitizeInstruction(rest), true
 	}
 }
 
-// ExpandHome resolves a leading ~/ against the current user's home directory.
+// ExpandHome resolves a leading ~/ or ~\ against the current user's home directory.
 func ExpandHome(path string) string {
 	if path == "~" {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -83,7 +91,7 @@ func ExpandHome(path string) string {
 		}
 		return path
 	}
-	if strings.HasPrefix(path, "~/") {
+	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, path[2:])
 		}
@@ -115,7 +123,7 @@ func BuildArgs(cfg config.FreefallConfig, prompt string) []string {
 	if !cfg.OverlayEnabled() {
 		args = append(args, "--no-overlay")
 	}
-	if p := strings.TrimSpace(prompt); p != "" {
+	if p := sanitizeInstruction(prompt); p != "" {
 		args = append(args, "--prompt", p)
 	}
 	return args

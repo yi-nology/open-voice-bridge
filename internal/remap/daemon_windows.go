@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,6 +34,7 @@ var (
 	procUnhookWinHook       = winUser32.NewProc("UnhookWindowsHookEx")
 	procCallNextWinHook     = winUser32.NewProc("CallNextHookEx")
 	procGetWinMessage       = winUser32.NewProc("GetMessageW")
+	procPeekWinMessage      = winUser32.NewProc("PeekMessageW")
 	procPostWinThreadMsg    = winUser32.NewProc("PostThreadMessageW")
 	procGetWinCurrentThread = winKernel32.NewProc("GetCurrentThreadId")
 )
@@ -40,8 +42,11 @@ var (
 const (
 	winWhKeyboardLL = 13
 	winWmKeyDown    = 0x0100
+	winWmKeyUp      = 0x0101
 	winWmSysKeyDown = 0x0104
+	winWmSysKeyUp   = 0x0105
 	winWmQuit       = 0x0012
+	winPmNoRemove   = 0x0000
 )
 
 type winKbdHook struct {
@@ -78,14 +83,17 @@ type Daemon struct {
 	capturing bool
 	keyTotal  int64
 	keyCounts map[string]int64
+	pressed   map[uint32]bool
 
 	gestureMu sync.Mutex
 	gestures  *GestureEngine
 
-	tid    uint32
-	hook   uintptr
-	done   chan struct{}
-	cancel context.CancelFunc
+	stateMu sync.Mutex
+	tid     uint32
+	hook    uintptr
+	cancel  context.CancelFunc
+	ready   chan struct{}
+	done    chan struct{}
 }
 
 var (
@@ -102,6 +110,8 @@ func New(cfg Config) *Daemon {
 		cfg:       cfg,
 		mapping:   MergeDefaults(nil),
 		keyCounts: map[string]int64{},
+		pressed:   map[uint32]bool{},
+		ready:     make(chan struct{}),
 		done:      make(chan struct{}),
 	}
 }
@@ -136,20 +146,33 @@ func (d *Daemon) Run(ctx context.Context) error {
 		winHookCallback = syscall.NewCallback(winRemapHookProc)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	d.stateMu.Lock()
 	d.cancel = cancel
+	d.stateMu.Unlock()
 
-	winDaemonMu.Lock()
-	activeWinDaemon = d
-	winDaemonMu.Unlock()
+	readyOnce := sync.Once{}
+	signalReady := func() { readyOnce.Do(func() { close(d.ready) }) }
 
 	async.GoSafe(func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
 		defer close(d.done)
+
+		var initMsg winMsg
+		procPeekWinMessage.Call(uintptr(unsafe.Pointer(&initMsg)), 0, 0, 0, winPmNoRemove)
+
 		tid, _, _ := procGetWinCurrentThread.Call()
 		h, _, hookErr := procSetWinHook.Call(winWhKeyboardLL, winHookCallback, 0, 0)
-		d.mu.Lock()
+		d.stateMu.Lock()
 		d.tid = uint32(tid)
 		d.hook = h
-		d.mu.Unlock()
+		d.stateMu.Unlock()
+
+		winDaemonMu.Lock()
+		activeWinDaemon = d
+		winDaemonMu.Unlock()
+		signalReady()
+
 		if h == 0 {
 			log.Warn("Windows keyboard hook unavailable", "err", hookErr)
 			return
@@ -166,24 +189,41 @@ func (d *Daemon) Run(ctx context.Context) error {
 	})
 
 	<-runCtx.Done()
-	d.mu.RLock()
+	<-d.ready
+	d.stateMu.Lock()
 	tid := d.tid
-	d.mu.RUnlock()
+	d.stateMu.Unlock()
 	if tid != 0 {
 		procPostWinThreadMsg.Call(uintptr(tid), winWmQuit, 0, 0)
 	}
+	<-d.done
 	return nil
 }
 
 func (d *Daemon) Close(ctx context.Context) error {
-	if d.cancel != nil {
-		d.cancel()
+	d.resetGestures()
+	d.stateMu.Lock()
+	cancel := d.cancel
+	d.stateMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 	winDaemonMu.Lock()
 	if activeWinDaemon == d {
 		activeWinDaemon = nil
 	}
 	winDaemonMu.Unlock()
+	select {
+	case <-d.ready:
+		d.stateMu.Lock()
+		tid := d.tid
+		d.stateMu.Unlock()
+		if tid != 0 {
+			procPostWinThreadMsg.Call(uintptr(tid), winWmQuit, 0, 0)
+		}
+	case <-ctx.Done():
+		return nil
+	}
 	select {
 	case <-d.done:
 	case <-ctx.Done():
@@ -194,7 +234,17 @@ func (d *Daemon) Close(ctx context.Context) error {
 func RemotePresent() bool        { return true }
 func RemoteEventPaths() []string { return nil }
 
+func (d *Daemon) resetGestures() {
+	d.gestureMu.Lock()
+	eng := d.gestures
+	d.gestureMu.Unlock()
+	if eng != nil {
+		eng.Reset()
+	}
+}
+
 func (d *Daemon) setMapping(mapping map[string]string) {
+	d.resetGestures()
 	merged := MergeDefaults(mapping)
 	rewritten, actions := RewriteAgentActions(merged)
 	d.mu.Lock()
@@ -230,12 +280,17 @@ func (d *Daemon) onKeyEvent(vk uint32, down bool) {
 	if !ok {
 		return
 	}
-	value := 0
-	if down {
-		value = 1
-	}
 	d.mu.Lock()
+	if !down {
+		delete(d.pressed, vk)
+	}
+	if down && d.pressed[vk] {
+		// Suppress OS autorepeat so GestureEngine sees clean single-press edges.
+		d.mu.Unlock()
+		return
+	}
 	if down {
+		d.pressed[vk] = true
 		d.keyTotal++
 		d.keyCounts[name]++
 	}
@@ -244,11 +299,15 @@ func (d *Daemon) onKeyEvent(vk uint32, down bool) {
 	actions := d.actions
 	d.mu.Unlock()
 
+	if capturing {
+		return
+	}
 	if action == "" || action == "native" {
 		return
 	}
-	if capturing {
-		return
+	value := 0
+	if down {
+		value = 1
 	}
 	binding, err := ParseGestureBinding(action)
 	if err == nil && binding.HasMultiGesture() {
@@ -256,7 +315,7 @@ func (d *Daemon) onKeyEvent(vk uint32, down bool) {
 		return
 	}
 	if down {
-		d.runWindowsAction(action, actions)
+		async.GoSafe(func() { d.runWindowsAction(action, actions) })
 	}
 }
 
@@ -268,7 +327,7 @@ func (d *Daemon) getGestures() *GestureEngine {
 			d.mu.RLock()
 			actions := d.actions
 			d.mu.RUnlock()
-			d.runWindowsAction(inner, actions)
+			async.GoSafe(func() { d.runWindowsAction(inner, actions) })
 		})
 	}
 	return d.gestures
@@ -290,7 +349,9 @@ func (d *Daemon) runWindowsAction(action string, actions map[int]AgentAction) {
 					if act, found := actions[slot]; found {
 						d.runAgentStep(act)
 					}
+					continue
 				}
+				_ = paste.Key(context.Background(), keyLabelForCode(code))
 			}
 		}
 		return
@@ -298,6 +359,20 @@ func (d *Daemon) runWindowsAction(action string, actions map[int]AgentAction) {
 	switch action {
 	case "phrase-picker":
 		d.runAgentStep(AgentAction{Kind: "phrase-picker"})
+	case "noop", "":
+		return
+	default:
+		if code, ok := ActionKeyCode(action); ok {
+			_ = paste.Key(context.Background(), keyLabelForCode(code))
+			return
+		}
+		if codes, ok := MacroTokenCodes(action); ok {
+			parts := make([]string, 0, len(codes))
+			for _, c := range codes {
+				parts = append(parts, keyLabelForCode(c))
+			}
+			_ = paste.Key(context.Background(), strings.Join(parts, "+"))
+		}
 	}
 }
 
@@ -323,13 +398,17 @@ func vkToSourceName(vk uint32) (string, bool) {
 }
 
 func winRemapHookProc(nCode, wParam, lParam uintptr) uintptr {
-	if int32(nCode) >= 0 && (wParam == winWmKeyDown || wParam == winWmSysKeyDown) {
-		kb := (*winKbdHook)(unsafe.Pointer(lParam))
-		winDaemonMu.Lock()
-		d := activeWinDaemon
-		winDaemonMu.Unlock()
-		if d != nil {
-			d.onKeyEvent(kb.VkCode, true)
+	if int32(nCode) >= 0 && lParam != 0 {
+		down := wParam == winWmKeyDown || wParam == winWmSysKeyDown
+		up := wParam == winWmKeyUp || wParam == winWmSysKeyUp
+		if down || up {
+			kb := (*winKbdHook)(unsafe.Add(unsafe.Pointer(nil), int(lParam)))
+			winDaemonMu.Lock()
+			d := activeWinDaemon
+			winDaemonMu.Unlock()
+			if d != nil {
+				d.onKeyEvent(kb.VkCode, down)
+			}
 		}
 	}
 	r, _, _ := procCallNextWinHook.Call(0, nCode, wParam, lParam)

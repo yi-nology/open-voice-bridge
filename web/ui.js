@@ -88,6 +88,7 @@ const NATIVE_LABEL = {
 };
 
 function optionList(select, value, key) {
+  let matched = false;
   for (const group of ACTION_GROUPS) {
     const og = document.createElement("optgroup");
     og.label = group.label;
@@ -95,10 +96,20 @@ function optionList(select, value, key) {
       const option = document.createElement("option");
       option.value = val;
       option.textContent = val === "native" ? (NATIVE_LABEL[key] || label) : label;
-      if (val === value) option.selected = true;
+      if (val === value) {
+        option.selected = true;
+        matched = true;
+      }
       og.appendChild(option);
     }
     select.appendChild(og);
+  }
+  if (!matched && value && value !== "native") {
+    const custom = document.createElement("option");
+    custom.value = value;
+    custom.textContent = value + "（自定义 / SayAll）";
+    custom.selected = true;
+    select.appendChild(custom);
   }
 }
 
@@ -1832,7 +1843,7 @@ async function loadOverviewRecent() {
 }
 
 const initialConfig = new URLSearchParams(location.search).get("cfg");
-if (["overview", "asr", "llm", "text", "paste"].includes(initialConfig)) {
+if (["overview", "asr", "llm", "text", "paste", "freefall"].includes(initialConfig)) {
   showConfigPanel(initialConfig);
 }
 
@@ -1951,7 +1962,7 @@ if (["connection", "keys", "devices", "subtitle", "history", "permissions"].incl
   const initialButton = document.querySelector(`.tab-btn[data-tab="${initialTab}"]`);
   if (initialButton) initialButton.click();
 }
-if (initialConfig && ["overview", "asr", "llm", "text", "paste"].includes(initialConfig)) {
+if (initialConfig && ["overview", "asr", "llm", "text", "paste", "freefall"].includes(initialConfig)) {
   showConfigPanel(initialConfig);
 }
 
@@ -2595,7 +2606,8 @@ function renderPhrasePicker() {
   if (!list) return;
   list.innerHTML = "";
   const texts = phraseTextsForPicker();
-  for (let slot = 1; slot <= 8; slot++) {
+  const count = Math.max(8, texts.length);
+  for (let slot = 1; slot <= count; slot++) {
     const text = texts[slot - 1] || "";
     const item = document.createElement("button");
     item.className = "phrase-item";
@@ -3424,6 +3436,10 @@ document.getElementById("snippet-add").addEventListener("click", () => {
 });
 document.getElementById("snippet-import-sayall")?.addEventListener("click", async () => {
   const msg = document.getElementById("text-config-msg");
+  const existingSnippets = Array.from(document.querySelectorAll("#snippet-list .rule-row")).some(row => row.querySelector(".rule-from")?.value.trim());
+  if (existingSnippets && !confirm("导入 SayAll 12 条常用语会重新加载列表并保留已保存的词条，是否继续？（未保存的手动改动将丢弃）")) {
+    return;
+  }
   if (msg) { msg.textContent = "正在导入 SayAll 常用语…"; msg.className = "msg"; }
   try {
     const res = await fetch("/api/text/snippets/import-sayall", { method: "POST" });
@@ -3533,8 +3549,12 @@ function handleFreefallEvent(data) {
     running: !!data.running,
     ready: !!data.ready,
   });
+  if (data.kind === "state" && !data.ready) next.last_action = "";
   if (data.kind === "reply" && data.text) next.last_reply = data.text;
-  if (data.kind === "clear") next.last_reply = "";
+  if (data.kind === "clear") {
+    next.last_reply = "";
+    next.last_action = "";
+  }
   if (data.kind === "action" && data.text) next.last_action = data.text;
   if (data.kind === "error") next.last_error = data.detail || data.text || "未知错误";
   if (data.kind === "state" && data.ready) next.last_error = "";
@@ -3563,7 +3583,11 @@ async function saveFreefallConfig() {
     binary: (document.getElementById("freefall-binary")?.value || "").trim(),
     mode: document.getElementById("freefall-mode")?.value || "linux",
     command_prefix: (document.getElementById("freefall-prefix")?.value || "").trim(),
-    timeout_seconds: Number(document.getElementById("freefall-timeout")?.value ?? 120),
+    timeout_seconds: (() => {
+      const raw = (document.getElementById("freefall-timeout")?.value ?? "").trim();
+      if (raw === "") return 120;
+      return Number(raw);
+    })(),
     overlay: !!document.getElementById("freefall-overlay")?.checked,
     play_audio: !!document.getElementById("freefall-play-audio")?.checked,
     context: (document.getElementById("freefall-context")?.value || "").trim(),
@@ -3647,9 +3671,9 @@ async function postFreefallAction(path, msgEl, okText) {
       return;
     }
     renderFreefallState(data.state, false);
-    if (msgEl) { msgEl.textContent = okText; msg.className = "msg ok"; }
+    if (msgEl) { msgEl.textContent = okText; msgEl.className = "msg ok"; }
   } catch (error) {
-    if (msgEl) { msg.textContent = "操作失败：" + error; msg.className = "msg err"; }
+    if (msgEl) { msgEl.textContent = "操作失败：" + error; msgEl.className = "msg err"; }
   }
 }
 
@@ -3659,6 +3683,7 @@ document.getElementById("btn-ff-send")?.addEventListener("click", () => {
   sendFreefallPrompt(document.getElementById("ff-prompt"), document.getElementById("freefall-config-msg"));
 });
 document.getElementById("ff-prompt")?.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter") sendFreefallPrompt(document.getElementById("ff-prompt"), document.getElementById("freefall-config-msg"));
 });
 document.getElementById("btn-ff-clear")?.addEventListener("click", () => {
@@ -3671,6 +3696,7 @@ document.getElementById("subtitle-ff-send")?.addEventListener("click", () => {
   sendFreefallPrompt(document.getElementById("subtitle-ff-input"), document.getElementById("subtitle-msg"));
 });
 document.getElementById("subtitle-ff-input")?.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter") sendFreefallPrompt(document.getElementById("subtitle-ff-input"), document.getElementById("subtitle-msg"));
 });
 document.getElementById("subtitle-ff-clear")?.addEventListener("click", () => {
@@ -3711,20 +3737,24 @@ document.getElementById("sayall-preset-apply")?.addEventListener("click", async 
     if (msg) { msg.textContent = "请先选一套 SayAll 10 键方案。"; msg.className = "msg warn"; }
     return;
   }
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   try {
-    const mapping = Object.assign({}, chosen.mapping, { __name__: chosen.name });
-    const res = await fetch("/api/keymap/profiles/" + encodeURIComponent(chosen.id), {
-      method: "PUT",
+    const res = await fetch("/api/keymap/save", {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(mapping),
+      body: JSON.stringify({ name: chosen.id, mapping: chosen.mapping }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) {
       if (msg) { msg.textContent = "套用失败：" + errorText(data, String(res.status)); msg.className = "msg err"; }
       return;
     }
+    try {
+      if (data.mapping) localStorage.setItem("xiaomiMapping", JSON.stringify(data.mapping));
+      localStorage.setItem("xiaomiEnabled", "1");
+    } catch (error) {}
+    await loadStatus(false, true);
     if (msg) { msg.textContent = "已套用并切换到「" + chosen.name + "」。"; msg.className = "msg ok"; }
-    loadStatus(true);
   } catch (error) {
     if (msg) { msg.textContent = "套用失败：" + error; msg.className = "msg err"; }
   }
@@ -3739,6 +3769,7 @@ document.getElementById("sayall-import-file")?.addEventListener("change", async 
   event.target.value = "";
   if (!file) return;
   const msg = document.getElementById("sayall-msg");
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   try {
     const body = await file.text();
     const res = await fetch("/api/keymap/sayall/import", {
@@ -3751,16 +3782,41 @@ document.getElementById("sayall-import-file")?.addEventListener("change", async 
       if (msg) { msg.textContent = "导入失败：" + errorText(data, String(res.status)); msg.className = "msg err"; }
       return;
     }
+    try {
+      if (data.mapping) localStorage.setItem("xiaomiMapping", JSON.stringify(data.mapping));
+      localStorage.setItem("xiaomiEnabled", "1");
+    } catch (error) {}
+    await loadStatus(false, true);
     if (msg) { msg.textContent = "已导入并启用 .sayall 方案。"; msg.className = "msg ok"; }
-    loadStatus(true);
   } catch (error) {
     if (msg) { msg.textContent = "导入失败：" + error; msg.className = "msg err"; }
   }
 });
 
-document.getElementById("sayall-export-btn")?.addEventListener("click", () => {
+document.getElementById("sayall-export-btn")?.addEventListener("click", async () => {
+  const msg = document.getElementById("sayall-msg");
   const profile = lastStatus?.keymap_profile || "coding";
-  window.location.href = "/api/keymap/sayall/export?profile=" + encodeURIComponent(profile);
+  try {
+    const res = await fetch("/api/keymap/sayall/export?profile=" + encodeURIComponent(profile));
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (msg) { msg.textContent = "导出失败：" + errorText(data, String(res.status)); msg.className = "msg err"; }
+      return;
+    }
+    const text = await res.text();
+    const blob = new Blob([text], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = profile + ".sayall";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (msg) { msg.textContent = "已导出 " + profile + ".sayall。"; msg.className = "msg ok"; }
+  } catch (error) {
+    if (msg) { msg.textContent = "导出失败：" + error; msg.className = "msg err"; }
+  }
 });
 
 loadSayAllPresets();

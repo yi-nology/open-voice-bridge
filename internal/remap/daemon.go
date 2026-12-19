@@ -140,6 +140,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 func (d *Daemon) Close(ctx context.Context) error {
 	d.closeOnce.Do(func() {
+		d.resetGestures()
 		if err := d.flushKeyCounts(); err != nil {
 			log.Warn("flush key counts on close", "err", err)
 		}
@@ -259,6 +260,7 @@ func (d *Daemon) handleConn(conn net.Conn) {
 				d.writeConn(conn, core.HelperResponse{Error: err.Error()})
 				continue
 			}
+			d.resetGestures()
 			d.mu.Lock()
 			d.mapping = mapping
 			d.mu.Unlock()
@@ -333,6 +335,7 @@ func (d *Daemon) writeConn(conn net.Conn, payload any) {
 }
 
 func (d *Daemon) addClient(client *captureClient) {
+	d.resetGestures()
 	d.mu.Lock()
 	d.clients[client] = struct{}{}
 	d.capturing = true
@@ -340,6 +343,7 @@ func (d *Daemon) addClient(client *captureClient) {
 }
 
 func (d *Daemon) removeClient(client *captureClient) {
+	d.resetGestures()
 	d.mu.Lock()
 	delete(d.clients, client)
 	if len(d.clients) == 0 {
@@ -544,6 +548,15 @@ func (d *Daemon) applyKey(sourceCode int, name string, value int) {
 	d.emitMu.Lock()
 	defer d.emitMu.Unlock()
 	d.executeActionLocked(sourceCode, name, action, value)
+}
+
+func (d *Daemon) resetGestures() {
+	d.gestureMu.Lock()
+	eng := d.gestureEngine
+	d.gestureMu.Unlock()
+	if eng != nil {
+		eng.Reset()
+	}
 }
 
 func (d *Daemon) executeGestureAction(inner string) {

@@ -178,19 +178,23 @@ func (s *Service) ImportSayAllProfile(ctx context.Context, data []byte) (core.He
 }
 
 // ExportSayAllProfile exports one saved keymap profile as a portable
-// `sayall-transfer 1.0` `.sayall` JSON document.
-func (s *Service) ExportSayAllProfile(profileID string) ([]byte, error) {
+// `sayall-transfer 1.0` `.sayall` JSON document and returns its resolved ID.
+func (s *Service) ExportSayAllProfile(profileID string) (string, []byte, error) {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
-	id := profileID
+	id := strings.TrimSpace(profileID)
 	if id == "" {
 		id = s.cfg.Keymap.Profile
 	}
 	mapping, ok := s.cfg.Keymap.Profiles[id]
 	if !ok {
-		return nil, oeerrors.Newf("keymap profile %q not found", id)
+		return "", nil, oeerrors.Newf("keymap profile %q not found", id)
 	}
-	return remap.ExportSayAllPackage(id, id, mapping)
+	data, err := remap.ExportSayAllPackage(id, id, mapping)
+	if err != nil {
+		return "", nil, err
+	}
+	return id, data, nil
 }
 
 // SetLookback saves the 回眸 settings and applies them live. Disabling
@@ -273,22 +277,35 @@ func (s *Service) TextCommands() (bool, map[string]string) {
 }
 
 // UpdateTextCommands saves the voice-command toggle and map and rebuilds the
-// live rules so the change applies to the next utterance.
+// live rules so the change applies to the next utterance (persisting outside
+// cfgMu via saveMu — R8/I3).
 func (s *Service) UpdateTextCommands(enabled bool, commands map[string]string) error {
 	s.cfgMu.Lock()
 	previous := s.cfg.Text
-	s.cfg.Text.CommandsEnabled = enabled
-	s.cfg.Text.Commands = commands
-	rules, buildErr := s.ops.BuildRules(s.cfg.Text)
-	if buildErr == nil {
-		buildErr = config.Save(s.path, s.cfg)
+	if previous.Commands != nil {
+		prevMap := make(map[string]string, len(previous.Commands))
+		for k, v := range previous.Commands {
+			prevMap[k] = v
+		}
+		previous.Commands = prevMap
 	}
-	if buildErr != nil {
-		s.cfg.Text = previous
+	next := previous
+	next.CommandsEnabled = enabled
+	next.Commands = commands
+	rules, err := s.ops.BuildRules(next)
+	if err != nil {
+		s.cfgMu.Unlock()
+		return err
 	}
+	s.cfg.Text = next
+	snapshot := s.configSnapshotLocked()
 	s.cfgMu.Unlock()
-	if buildErr != nil {
-		return buildErr
+
+	if err := s.persistConfig(snapshot); err != nil {
+		s.cfgMu.Lock()
+		s.cfg.Text = previous
+		s.cfgMu.Unlock()
+		return err
 	}
 	s.agent.SetTextRules(rules)
 	return nil

@@ -45,21 +45,24 @@ func StartDBusControl(handlers MicControlHandlers) (*dbusBridge, error) {
 	}
 	reply, err := conn.RequestName(bridgeBusName, dbus.NameFlagReplaceExisting)
 	if err != nil {
+		_ = conn.Export(nil, bridgePath, bridgeIface)
 		return nil, err
 	}
 	if reply != dbus.RequestNameReplyPrimaryOwner && reply != dbus.RequestNameReplyAlreadyOwner {
 		dbusLog.Warn("session bus name unavailable", "name", bridgeBusName, "reply", reply)
+		_ = conn.Export(nil, bridgePath, bridgeIface)
 		return nil, nil
 	}
 	dbusLog.Info("ATVV D-Bus control ready", "name", bridgeBusName)
 	return b, nil
 }
 
-// Close releases the exported session D-Bus object.
+// Close releases the exported session D-Bus object and bus name.
 func (b *dbusBridge) Close() error {
 	if b == nil || b.conn == nil {
 		return nil
 	}
+	_, _ = b.conn.ReleaseName(bridgeBusName)
 	return b.conn.Export(nil, bridgePath, bridgeIface)
 }
 

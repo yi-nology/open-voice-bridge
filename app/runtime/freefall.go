@@ -89,10 +89,11 @@ func (b FreefallBackend) Action(ctx context.Context, action, arg string) error {
 	case "stop":
 		return b.Stop(ctx)
 	case "toggle":
-		if b.Manager != nil && b.Manager.State().Running {
-			return b.Stop(ctx)
+		if b.Manager == nil {
+			return freefall.ErrDisabled
 		}
-		return b.Start(ctx, "")
+		_, err := b.Manager.Toggle(ctx)
+		return err
 	case "clear":
 		return b.Clear(ctx)
 	case "send":

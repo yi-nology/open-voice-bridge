@@ -320,6 +320,46 @@ func TestManagerProcessLifecycleAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestSanitizeInstructionPreventsStdinSlashInjection(t *testing.T) {
+	got := sanitizeInstruction("hello\n/quit\r\n/overlay off")
+	if strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("sanitized instruction still contains newline: %q", got)
+	}
+	if got != "hello /quit /overlay off" {
+		t.Fatalf("sanitized = %q", got)
+	}
+}
+
+func TestToggleStartsAndStopsAtomically(t *testing.T) {
+	cfg := config.DefaultFreefall()
+	cfg.Enabled = true
+	cfg.TimeoutSeconds = 0 // verify 0 (no timeout) is preserved
+	var seenTimeout int = -1
+	mgr := NewWithCommandBuilder(cfg, nil, func(c config.FreefallConfig, _ string) *exec.Cmd {
+		seenTimeout = c.TimeoutSeconds
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperFreefallProcess$")
+		cmd.Env = append(os.Environ(), "ICODE_TEST_FREEFALL_HELPER=interactive")
+		return cmd
+	})
+	t.Cleanup(func() { _ = mgr.Stop(context.Background()) })
+
+	ctx := context.Background()
+	state1, err := mgr.Toggle(ctx)
+	if err != nil || state1 != "started" {
+		t.Fatalf("first Toggle = (%q, %v), want started", state1, err)
+	}
+	if seenTimeout != 0 {
+		t.Fatalf("TimeoutSeconds = %d, want 0 preserved", seenTimeout)
+	}
+	waitFor(t, 2*time.Second, func() bool { return mgr.State().Ready })
+
+	state2, err := mgr.Toggle(ctx)
+	if err != nil || state2 != "stopped" {
+		t.Fatalf("second Toggle = (%q, %v), want stopped", state2, err)
+	}
+	waitFor(t, 2*time.Second, func() bool { return !mgr.State().Running })
+}
+
 func TestManagerDisabledStopsActiveSession(t *testing.T) {
 	cfg := config.DefaultFreefall()
 	cfg.Enabled = true

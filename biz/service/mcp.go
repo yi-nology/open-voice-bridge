@@ -25,7 +25,7 @@ func (s *Service) MCPCreateToken(label, binary string) (core.MCPTokenView, error
 		ID:      id,
 		Label:   label,
 		Token:   raw,
-		Snippet: core.ClientConfigSnippet("xiaoyao", binary, raw),
+		Snippet: core.ClientConfigSnippet(label, binary, raw),
 	}, nil
 }
 

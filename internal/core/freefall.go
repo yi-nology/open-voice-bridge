@@ -36,6 +36,7 @@ type FreefallCheckView struct {
 
 // FreefallSnapshot is the compact live state included in SSE snapshots (I4).
 type FreefallSnapshot struct {
+	Enabled   bool   `json:"enabled"`
 	Running   bool   `json:"running"`
 	Ready     bool   `json:"ready"`
 	LastReply string `json:"last_reply,omitempty"`

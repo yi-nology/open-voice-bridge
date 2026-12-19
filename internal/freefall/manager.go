@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -26,21 +27,37 @@ var (
 )
 
 const (
-	maxStderrBytes  = 2048
-	gracefulWait    = 800 * time.Millisecond
-	interruptWait   = 1500 * time.Millisecond
-	killWait        = 500 * time.Millisecond
-	scanBufferLimit = 256 * 1024
+	maxStderrBytes     = 2048
+	gracefulWait       = 800 * time.Millisecond
+	interruptWait      = 1500 * time.Millisecond
+	killWait           = 500 * time.Millisecond
+	maxStdoutLineBytes = 256 * 1024
+	maxStderrLineBytes = 32 * 1024
+	stdinQueueCap      = 32
 )
 
 type activeProc struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	done  chan struct{}
-	gen   uint64
+	cmd  *exec.Cmd
+	done chan struct{}
+	gen  uint64
+	ioWG sync.WaitGroup
+
+	inCh        chan string
+	stdinMu     sync.Mutex
+	stdin       io.WriteCloser
+	stdinClosed bool
 
 	stderrMu  sync.Mutex
 	stderrBuf []byte
+}
+
+func (p *activeProc) closeStdin() {
+	p.stdinMu.Lock()
+	if !p.stdinClosed && p.stdin != nil {
+		p.stdinClosed = true
+		_ = p.stdin.Close()
+	}
+	p.stdinMu.Unlock()
 }
 
 func (p *activeProc) appendStderr(line string) {
@@ -53,8 +70,12 @@ func (p *activeProc) appendStderr(line string) {
 	if trimmed == "" {
 		return
 	}
-	if len(p.stderrBuf)+len(trimmed)+1 > maxStderrBytes {
-		trimmed = trimmed[:maxStderrBytes-len(p.stderrBuf)]
+	remain := maxStderrBytes - len(p.stderrBuf)
+	if len(trimmed)+1 > remain {
+		if remain <= 1 {
+			return
+		}
+		trimmed = trimmed[:remain-1]
 	}
 	p.stderrBuf = append(p.stderrBuf, []byte(trimmed+"\n")...)
 }
@@ -65,11 +86,37 @@ func (p *activeProc) stderrSummary() string {
 	return strings.TrimSpace(string(p.stderrBuf))
 }
 
+// readBoundedLine reads one newline-delimited record without ever stalling the
+// underlying pipe when a child emits an oversized line: bytes past maxBytes are
+// discarded until the next '\n' while the reader keeps draining to EOF.
+func readBoundedLine(br *bufio.Reader, maxBytes int) (string, bool) {
+	var buf []byte
+	overflow := false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !overflow {
+			if len(buf)+len(chunk) > maxBytes {
+				overflow = true
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if len(buf) > 0 || err == nil {
+			return strings.TrimRight(string(buf), "\r\n"), true
+		}
+		return "", false
+	}
+}
+
 // Manager owns the single optional `freefall --interactive` child process.
-// State reads never block on process IO (R8), and user/reply text is never
-// written to logs (SEC-02).
+// State reads never block on process IO (R8), stdin writes run through a
+// bounded non-blocking queue so a wedged child never deadlocks Stop(), and
+// user/reply text is never written to logs (SEC-02).
 type Manager struct {
-	opMu sync.Mutex // serializes Start / Stop / UpdateConfig lifecycle transitions
+	opMu sync.Mutex // serializes Start / Stop / Toggle / UpdateConfig transitions
 	mu   sync.Mutex // fast in-memory state only; never held across IO
 
 	cfg        config.FreefallConfig
@@ -77,7 +124,6 @@ type Manager struct {
 	cmdBuilder func(cfg config.FreefallConfig, prompt string) *exec.Cmd
 
 	proc       *activeProc
-	stdinMu    sync.Mutex
 	gen        uint64
 	running    bool
 	ready      bool
@@ -148,6 +194,7 @@ func (m *Manager) Snapshot() core.FreefallSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return core.FreefallSnapshot{
+		Enabled:   m.cfg.Enabled,
 		Running:   m.running,
 		Ready:     m.ready,
 		LastReply: m.lastReply,
@@ -176,25 +223,29 @@ func (m *Manager) Check() core.FreefallCheckView {
 	return Check(cfg)
 }
 
-// UpdateConfig applies a new configuration. Disabling stops any running
-// session so no orphan child process survives a toggle-off.
+// UpdateConfig applies a new configuration under opMu so disabling cannot race
+// with an in-flight Start() and leak an orphan child process.
 func (m *Manager) UpdateConfig(cfg config.FreefallConfig) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
 	m.mu.Lock()
 	m.cfg = cfg
 	running := m.running
 	m.mu.Unlock()
 
 	if !cfg.Enabled && running {
-		return m.Stop(context.Background())
+		m.stopLocked(context.Background())
 	}
 	return nil
 }
 
-// Send forwards one text instruction to Freefall. If no session is running,
-// it starts one with --prompt=<text>; otherwise it writes one line to stdin.
+// Send forwards one sanitized single-line text instruction to Freefall. If no
+// session is running, it starts one with --prompt=<text>; otherwise it queues
+// one line to stdin without blocking.
 func (m *Manager) Send(ctx context.Context, text string) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
+	sanitized := sanitizeInstruction(text)
+	if sanitized == "" {
 		return ErrEmptyText
 	}
 	m.mu.Lock()
@@ -205,24 +256,24 @@ func (m *Manager) Send(ctx context.Context, text string) error {
 		return ErrDisabled
 	}
 	if !running {
-		if err := m.Start(ctx, trimmed); err != nil {
+		if err := m.Start(ctx, sanitized); err != nil {
 			return err
 		}
 		m.publish(core.FreefallEvent{
 			Kind:    "sent",
-			Text:    trimmed,
+			Text:    sanitized,
 			Running: true,
 			At:      nowRFC3339(),
 		})
 		return nil
 	}
-	if err := m.writeLine(trimmed); err != nil {
+	if err := m.writeLine(sanitized); err != nil {
 		return err
 	}
-	log.Info("freefall instruction sent", "chars", len([]rune(trimmed)))
+	log.Info("freefall instruction sent", "chars", len([]rune(sanitized)))
 	m.publish(core.FreefallEvent{
 		Kind:    "sent",
-		Text:    trimmed,
+		Text:    sanitized,
 		Running: true,
 		Ready:   m.isReady(),
 		At:      nowRFC3339(),
@@ -236,7 +287,32 @@ func (m *Manager) Send(ctx context.Context, text string) error {
 func (m *Manager) Start(ctx context.Context, prompt string) error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	return m.startLocked(ctx, prompt)
+}
 
+// Toggle atomically stops a running Freefall session or starts a fresh one.
+func (m *Manager) Toggle(ctx context.Context) (string, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	m.mu.Lock()
+	enabled := m.cfg.Enabled
+	running := m.running
+	m.mu.Unlock()
+	if !enabled {
+		return "", ErrDisabled
+	}
+	if running {
+		m.stopLocked(ctx)
+		return "stopped", nil
+	}
+	if err := m.startLocked(ctx, ""); err != nil {
+		return "", err
+	}
+	return "started", nil
+}
+
+func (m *Manager) startLocked(_ context.Context, prompt string) error {
 	m.mu.Lock()
 	cfg := m.cfg
 	running := m.running
@@ -246,13 +322,13 @@ func (m *Manager) Start(ctx context.Context, prompt string) error {
 		return ErrDisabled
 	}
 	if running {
-		if trimmed := strings.TrimSpace(prompt); trimmed != "" {
-			if err := m.writeLine(trimmed); err != nil {
+		if sanitized := sanitizeInstruction(prompt); sanitized != "" {
+			if err := m.writeLine(sanitized); err != nil {
 				return err
 			}
 			m.publish(core.FreefallEvent{
 				Kind:    "sent",
-				Text:    trimmed,
+				Text:    sanitized,
 				Running: true,
 				Ready:   m.isReady(),
 				At:      nowRFC3339(),
@@ -261,34 +337,44 @@ func (m *Manager) Start(ctx context.Context, prompt string) error {
 		return nil
 	}
 
-	cmd := m.cmdBuilder(cfg, prompt)
+	cmd := m.cmdBuilder(cfg, sanitizeInstruction(prompt))
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		m.recordError("create stdin pipe: " + err.Error())
 		return oeerrors.Wrap(err, "freefall stdin pipe")
 	}
-	stdout, err := cmd.StdoutPipe()
+	// Explicit OS pipes keep cmd.Wait() from racing with our stdout/stderr
+	// readers, so trailing [SKYDIVE TEXT] and error lines are never dropped.
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
 		m.recordError("create stdout pipe: " + err.Error())
 		return oeerrors.Wrap(err, "freefall stdout pipe")
 	}
-	stderr, err := cmd.StderrPipe()
+	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
-		_ = stdout.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		m.recordError("create stderr pipe: " + err.Error())
 		return oeerrors.Wrap(err, "freefall stderr pipe")
 	}
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
-		_ = stdout.Close()
-		_ = stderr.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		msg := "启动 freefall 失败：" + err.Error()
 		m.recordError(msg)
 		return oeerrors.Wrap(err, "start freefall")
 	}
+	// Parent closes its write ends immediately so readers see EOF on child exit.
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
 
 	m.mu.Lock()
 	m.gen++
@@ -298,6 +384,7 @@ func (m *Manager) Start(ctx context.Context, prompt string) error {
 		stdin: stdin,
 		done:  make(chan struct{}),
 		gen:   gen,
+		inCh:  make(chan string, stdinQueueCap),
 	}
 	m.proc = proc
 	m.running = true
@@ -318,11 +405,36 @@ func (m *Manager) Start(ctx context.Context, prompt string) error {
 		At:      nowRFC3339(),
 	})
 
-	async.GoSafe(func() { m.readStdout(proc, stdout) })
-	async.GoSafe(func() { m.readStderr(proc, stderr) })
+	proc.ioWG.Add(2)
+	async.GoSafe(func() {
+		defer proc.ioWG.Done()
+		defer func() { _ = stdoutR.Close() }()
+		m.readStdout(proc, stdoutR)
+	})
+	async.GoSafe(func() {
+		defer proc.ioWG.Done()
+		defer func() { _ = stderrR.Close() }()
+		m.readStderr(proc, stderrR)
+	})
+	async.GoSafe(func() { m.stdinLoop(proc) })
 	async.GoSafe(func() { m.waitProcess(proc) })
-	_ = ctx
 	return nil
+}
+
+func (m *Manager) stdinLoop(proc *activeProc) {
+	defer proc.closeStdin()
+	for line := range proc.inCh {
+		proc.stdinMu.Lock()
+		closed := proc.stdinClosed
+		w := proc.stdin
+		proc.stdinMu.Unlock()
+		if closed || w == nil {
+			return
+		}
+		if _, err := io.WriteString(w, line+"\n"); err != nil {
+			return
+		}
+	}
 }
 
 // Clear erases Freefall's desktop ink overlay via `/clear`.
@@ -335,6 +447,7 @@ func (m *Manager) Clear(_ context.Context) error {
 	}
 	m.mu.Lock()
 	m.lastReply = ""
+	m.lastAction = ""
 	m.mu.Unlock()
 	m.publish(core.FreefallEvent{
 		Kind:    "clear",
@@ -359,50 +472,61 @@ func (m *Manager) Overlay(_ context.Context, visible bool) error {
 
 // Stop gracefully terminates the active Freefall child process using a
 // 3-stage ladder: `/quit` on stdin -> SIGINT (so freefall releases held keys
-// and clears overlay) -> Kill.
+// and clears overlay) -> Kill. Never blocks indefinitely on a wedged stdin pipe.
 func (m *Manager) Stop(ctx context.Context) error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	m.stopLocked(ctx)
+	return nil
+}
 
+func (m *Manager) stopLocked(ctx context.Context) {
 	m.mu.Lock()
 	proc := m.proc
 	running := m.running
 	m.mu.Unlock()
 	if !running || proc == nil {
-		return nil
+		return
 	}
 
-	// Stage 1: ask freefall --interactive to quit cleanly via stdin EOF.
-	_ = m.writeLineTo(proc, "/quit")
-	m.stdinMu.Lock()
-	if proc.stdin != nil {
-		_ = proc.stdin.Close()
+	// Stage 1: ask freefall --interactive to quit cleanly via stdin /quit + EOF.
+	select {
+	case proc.inCh <- "/quit":
+	default:
 	}
-	m.stdinMu.Unlock()
+	proc.closeStdin()
 
-	if waitDone(ctx, proc.done, gracefulWait) {
-		return nil
+	if waitDone(proc.done, gracefulWait, ctx) {
+		return
 	}
 
-	// Stage 2: send SIGINT so freefall's interrupt handler resets overlay/inputs.
+	// Stage 2: send SIGINT with its own shutdown budget so freefall can release
+	// held desktop inputs and clear the overlay even if caller ctx is near deadline.
 	if proc.cmd.Process != nil {
 		_ = proc.cmd.Process.Signal(interruptSignal)
 	}
-	if waitDone(ctx, proc.done, interruptWait) {
-		return nil
+	if waitDone(proc.done, interruptWait, nil) {
+		return
 	}
 
 	// Stage 3: hard kill fallback so no child process is leaked.
 	if proc.cmd.Process != nil {
 		_ = proc.cmd.Process.Kill()
 	}
-	waitDone(ctx, proc.done, killWait)
-	return nil
+	waitDone(proc.done, killWait, nil)
 }
 
-func waitDone(ctx context.Context, done <-chan struct{}, timeout time.Duration) bool {
+func waitDone(done <-chan struct{}, timeout time.Duration, ctx context.Context) bool {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	if ctx == nil {
+		select {
+		case <-done:
+			return true
+		case <-timer.C:
+			return false
+		}
+	}
 	select {
 	case <-done:
 		return true
@@ -421,28 +545,27 @@ func (m *Manager) writeLine(line string) error {
 	if !running || proc == nil {
 		return ErrNotRunning
 	}
-	return m.writeLineTo(proc, line)
-}
-
-func (m *Manager) writeLineTo(proc *activeProc, line string) error {
-	m.stdinMu.Lock()
-	defer m.stdinMu.Unlock()
-	if proc.stdin == nil {
+	timer := time.NewTimer(500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-proc.done:
 		return ErrNotRunning
+	case proc.inCh <- line:
+		return nil
+	case <-timer.C:
+		return oeerrors.New("freefall stdin queue busy")
 	}
-	_, err := io.WriteString(proc.stdin, line+"\n")
-	if err != nil {
-		return oeerrors.Wrap(err, "write freefall stdin")
-	}
-	return nil
 }
 
 func (m *Manager) readStdout(proc *activeProc, r io.Reader) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 8192), scanBufferLimit)
-	for scanner.Scan() {
-		ev, ok := ParseLine(scanner.Text())
+	br := bufio.NewReaderSize(r, 8192)
+	for {
+		line, ok := readBoundedLine(br, maxStdoutLineBytes)
 		if !ok {
+			return
+		}
+		ev, matched := ParseLine(line)
+		if !matched {
 			continue
 		}
 		m.handleLineEvent(proc.gen, ev)
@@ -450,15 +573,21 @@ func (m *Manager) readStdout(proc *activeProc, r io.Reader) {
 }
 
 func (m *Manager) readStderr(proc *activeProc, r io.Reader) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 4096), 32768)
-	for scanner.Scan() {
-		proc.appendStderr(scanner.Text())
+	br := bufio.NewReaderSize(r, 4096)
+	for {
+		line, ok := readBoundedLine(br, maxStderrLineBytes)
+		if !ok {
+			return
+		}
+		proc.appendStderr(line)
 	}
 }
 
 func (m *Manager) waitProcess(proc *activeProc) {
+	// Drain stdout and stderr pipes completely before cmd.Wait() closes anything.
+	proc.ioWG.Wait()
 	err := proc.cmd.Wait()
+	proc.closeStdin()
 	close(proc.done)
 
 	m.mu.Lock()
@@ -516,10 +645,12 @@ func (m *Manager) handleLineEvent(gen uint64, ev LineEvent) {
 	case "state":
 		m.ready = true
 		m.connecting = false
+		m.lastErr = ""
 	case "reply":
 		m.lastReply = ev.Text
 	case "clear":
 		m.lastReply = ""
+		m.lastAction = ""
 	case "action":
 		m.lastAction = ev.Text
 	}

@@ -110,21 +110,41 @@
   }
 
   async function connect() {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = 0;
     if (!state.token) { showPairing(''); return; }
+    if (state.connecting) return;
+    state.connecting = true;
     try {
       const oneTime = await ticket();
       const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(scheme + '://' + location.host + '/ws/phone?ticket=' + encodeURIComponent(oneTime));
+      if (state.ws && state.ws !== ws) {
+        try { state.ws.close(); } catch (error) {}
+      }
       state.ws = ws;
       ws.onopen = () => {
+        if (state.ws !== ws) return;
+        state.connecting = false;
         state.reconnectDelay = 1000;
         $('device-label').textContent = state.device || '';
         startHeartbeat(ws);
       };
       ws.onmessage = (event) => typeof event.data === 'string' ? onControl(JSON.parse(event.data)) : null;
-      ws.onclose = () => { stopHeartbeat(); setKeysEnabled(false); dropMic(); scheduleReconnect(); };
-      ws.onerror = () => { setStatus('连接异常', 'bad'); };
+      ws.onclose = () => {
+        if (state.ws !== ws) return;
+        state.ws = null;
+        state.connecting = false;
+        stopHeartbeat();
+        setKeysEnabled(false);
+        closePhrasesSheet();
+        renderFreefallState(false);
+        dropMic();
+        scheduleReconnect();
+      };
+      ws.onerror = () => { if (state.ws === ws) setStatus('连接异常', 'bad'); };
     } catch (error) {
+      state.connecting = false;
       stopHeartbeat();
       setStatus(String(error.message || error), 'bad');
       if (/重新配对/.test(String(error.message || error))) { showPairing(''); return; }
@@ -139,11 +159,22 @@
         state.allowPower = frame.allow_power === true;
         state.freefallEnabled = frame.freefall_enabled === true;
         state.freefallRunning = frame.freefall_running === true;
+        state.freefallReady = frame.freefall_ready === true;
         state.maxAudioSeconds = frame.max_audio_seconds || 30;
         $('talk').hidden = !state.micAvailable;
         const talkNote = $('talk-note');
         if (talkNote) talkNote.hidden = state.micAvailable;
-        renderFreefallState();
+        const replyEl = $('freefall-reply');
+        if (replyEl) {
+          if (state.freefallRunning && frame.freefall_last_reply) {
+            replyEl.textContent = frame.freefall_last_reply;
+            replyEl.hidden = false;
+          } else if (!state.freefallRunning) {
+            replyEl.textContent = '';
+            replyEl.hidden = true;
+          }
+        }
+        renderFreefallState(true);
         setKeysEnabled(true);
         setStatus('已连接 · ' + (frame.name || ''), 'good');
         break;
@@ -156,13 +187,13 @@
             replyEl.textContent = frame.text;
             replyEl.hidden = false;
           }
-        } else if (frame.kind === 'clear') {
+        } else if (frame.kind === 'clear' || !state.freefallRunning) {
           const replyEl = $('freefall-reply');
           if (replyEl) { replyEl.textContent = ''; replyEl.hidden = true; }
         } else if (frame.kind === 'error') {
           toast(frame.detail || frame.text || 'AI 助手错误');
         }
-        renderFreefallState();
+        renderFreefallState(true);
         break;
       case 'listening':
         $('talk').classList.toggle('recording', frame.active === true);
@@ -233,6 +264,14 @@
       const res = await fetch('/api/phone/phrases', {
         headers: { Authorization: 'Bearer ' + state.token },
       });
+      if (res.status === 401) {
+        localStorage.removeItem(LS_TOKEN);
+        localStorage.removeItem(LS_DEVICE);
+        state.token = '';
+        state.device = '';
+        showPairing('需要重新配对');
+        return [];
+      }
       if (!res.ok) return [];
       const body = await res.json();
       state.phrases = Array.isArray(body.phrases) ? body.phrases : [];
@@ -257,7 +296,7 @@
     for (const item of state.phrases) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.style.textAlign = 'left';
+      btn.className = 'phrases-item';
       btn.textContent = item.slot + '. ' + (item.trigger || item.text) + ' — ' + item.text;
       btn.addEventListener('click', () => sendPhrase(item.slot));
       list.appendChild(btn);
@@ -285,11 +324,14 @@
   // SayAll 5-key layout inside the phone phrase picker: OK=1, Left=2, Up=3, Right=4, Down=5.
   const DPAD_PHRASE_SLOT = { enter: 1, left: 2, up: 3, right: 4, down: 5 };
   function handleSheetKey(key, value) {
-    if (!state.phrasesOpen || value !== 1) return false;
-    if (key === 'back') { closePhrasesSheet(); return true; }
+    if (!state.phrasesOpen) return false;
+    if (key === 'back') {
+      if (value === 1) closePhrasesSheet();
+      return true;
+    }
     const slot = DPAD_PHRASE_SLOT[key];
-    if (slot && slot <= state.phrases.length) {
-      sendPhrase(slot);
+    if (slot !== undefined) {
+      if (value === 1 && slot <= state.phrases.length) sendPhrase(slot);
       return true;
     }
     return false;
@@ -475,22 +517,30 @@
     state.carryLen = 0;
   }
 
-  function renderFreefallState() {
+  function renderFreefallState(connected = null) {
+    const online = connected === null ? !!(state.ws && state.ws.readyState === WebSocket.OPEN) : connected;
     const box = $('freefall-box');
     if (!box) return;
     box.hidden = !state.freefallEnabled && !state.freefallRunning;
     const statusEl = $('freefall-status');
     if (statusEl) {
-      statusEl.textContent = state.freefallRunning
-        ? (state.freefallReady ? '运行中' : '连接中…')
-        : '未启动';
+      statusEl.textContent = !online
+        ? '离线'
+        : (state.freefallRunning
+          ? (state.freefallReady ? '运行中' : '连接中…')
+          : '未启动');
     }
     const ffTalk = $('ff-talk');
     if (ffTalk) ffTalk.hidden = !state.micAvailable;
+    const ffStart = $('ff-start');
     const ffClear = $('ff-clear');
     const ffStop = $('ff-stop');
-    if (ffClear) ffClear.disabled = !state.freefallRunning;
-    if (ffStop) ffStop.disabled = !state.freefallRunning;
+    const phrasesOpenBtn = $('phrases-open');
+    if (ffStart) ffStart.disabled = !online || state.freefallRunning;
+    if (ffTalk) ffTalk.disabled = !online;
+    if (phrasesOpenBtn) phrasesOpenBtn.disabled = !online;
+    if (ffClear) ffClear.disabled = !online || !state.freefallRunning;
+    if (ffStop) ffStop.disabled = !online || !state.freefallRunning;
   }
 
   function sendFreefall(action, text) {

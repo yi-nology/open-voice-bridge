@@ -35,6 +35,8 @@ const (
 	OpMicButton  = 0x08
 	OpAudioSync  = 0x0A
 	OpCaps       = 0x0B
+
+	adpcm8kHzRate = 8000
 )
 
 const (
@@ -83,7 +85,7 @@ func ParseCaps(data []byte) (Caps, bool) {
 		frameSize = core.FrameBytes
 	}
 	selected := 0x01
-	rate := 8000
+	rate := adpcm8kHzRate
 	if codecs&0x02 != 0 {
 		selected = 0x02
 		rate = core.SampleRate
@@ -339,5 +341,9 @@ func (s *Session) micOpenLocked() []byte {
 	if s.version >= 0x0100 {
 		return []byte{TxMicOpen, 0x00}
 	}
-	return []byte{TxMicOpen, 0x00, 0x00}
+	codec := 0x02
+	if s.caps != nil && s.caps.SelectedCodec != 0 {
+		codec = s.caps.SelectedCodec
+	}
+	return []byte{TxMicOpen, 0x00, byte(codec)}
 }

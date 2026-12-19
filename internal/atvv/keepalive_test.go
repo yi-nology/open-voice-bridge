@@ -28,14 +28,14 @@ func TestKeepAliveAndMicCloseCommandsByVersion(t *testing.T) {
 		t.Fatalf("v1.0 MicClose = %x, want [0d 07]", cl)
 	}
 
-	// ATVV v0.4: keepalive falls back to MIC_OPEN; MIC_CLOSE has no stream ID.
+	// ATVV v0.4: keepalive falls back to MIC_OPEN with negotiated codec byte.
 	s04 := NewSession()
-	if ev := s04.HandleControl([]byte{0x0B, 0x00, 0x04, 0x00, 0x01, 0x00, 0x78, 0x00, 0x00}); ev != EventCaps {
+	if ev := s04.HandleControl([]byte{0x0B, 0x00, 0x04, 0x00, 0x02, 0x00, 0x78, 0x00, 0x00}); ev != EventCaps {
 		t.Fatalf("v0.4 caps event = %s", ev)
 	}
 	ka04 := s04.KeepAliveCommand()
-	if len(ka04) < 1 || ka04[0] != TxMicOpen {
-		t.Fatalf("v0.4 KeepAlive = %x, want MIC_OPEN fallback", ka04)
+	if len(ka04) != 3 || ka04[0] != TxMicOpen || ka04[2] != 0x02 {
+		t.Fatalf("v0.4 KeepAlive = %x, want [0c 00 02]", ka04)
 	}
 	cl04 := s04.MicCloseCommand()
 	if len(cl04) != 1 || cl04[0] != TxMicClose {

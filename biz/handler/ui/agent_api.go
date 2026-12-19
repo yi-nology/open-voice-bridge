@@ -48,17 +48,14 @@ func (s *Server) AgentHistory(ctx context.Context, c *app.RequestContext) {
 	limit := queryInt(c, "limit", 20, 500)
 	query := strings.TrimSpace(string(c.Query("q")))
 	sourceFilter := strings.ToLower(strings.TrimSpace(string(c.Query("source"))))
-	order := strings.ToLower(strings.TrimSpace(string(c.Query("order"))))
-	if order != "asc" && order != "desc" {
-		order = "desc"
-	}
+	order := normalizeHistoryOrder(string(c.Query("order")))
 	afterTime, errAfter := parseOptionalTime(string(c.Query("started_at_or_after")))
 	beforeTime, errBefore := parseOptionalTime(string(c.Query("ended_at_before")))
 	if errAfter != nil || errBefore != nil {
 		c.JSON(consts.StatusBadRequest, reply{Error: "invalid RFC3339 timestamp filter"})
 		return
 	}
-	offset, okCursor := decodeCursor(strings.TrimSpace(string(c.Query("cursor"))))
+	cursorAt, cursorID, okCursor := decodeKeysetCursor(strings.TrimSpace(string(c.Query("cursor"))), order)
 	if !okCursor {
 		c.JSON(consts.StatusBadRequest, reply{Error: "invalid cursor"})
 		return
@@ -70,8 +67,12 @@ func (s *Server) AgentHistory(ctx context.Context, c *app.RequestContext) {
 		if query != "" && !strings.Contains(strings.ToLower(entry.Text), strings.ToLower(query)) {
 			continue
 		}
+		src := strings.TrimSpace(entry.Source)
+		if src == "" {
+			src = "remote"
+		}
 		if sourceFilter != "" &&
-			!strings.EqualFold(entry.Source, sourceFilter) &&
+			!strings.EqualFold(src, sourceFilter) &&
 			!strings.EqualFold(entry.SourceName, sourceFilter) {
 			continue
 		}
@@ -84,31 +85,53 @@ func (s *Server) AgentHistory(ctx context.Context, c *app.RequestContext) {
 		matched = append(matched, entry)
 	}
 	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].At.Equal(matched[j].At) {
+			if order == "asc" {
+				return matched[i].ID < matched[j].ID
+			}
+			return matched[i].ID > matched[j].ID
+		}
 		if order == "asc" {
 			return matched[i].At.Before(matched[j].At)
 		}
 		return matched[i].At.After(matched[j].At)
 	})
-	if offset > len(matched) {
-		offset = len(matched)
+
+	// Keyset filter avoids duplicating or skipping rows when new dictations
+	// arrive or older rows evict between pages.
+	if !cursorAt.IsZero() {
+		filtered := matched[:0]
+		for _, entry := range matched {
+			if order == "asc" {
+				if entry.At.After(cursorAt) || (entry.At.Equal(cursorAt) && entry.ID > cursorID) {
+					filtered = append(filtered, entry)
+				}
+			} else {
+				if entry.At.Before(cursorAt) || (entry.At.Equal(cursorAt) && entry.ID < cursorID) {
+					filtered = append(filtered, entry)
+				}
+			}
+		}
+		matched = filtered
 	}
-	end := offset + limit
-	hasMore := false
+
+	hasMore := len(matched) > limit
+	var page []history.Entry
 	nextCursor := ""
-	if end < len(matched) {
-		hasMore = true
-		nextCursor = encodeCursor(end)
+	if hasMore {
+		page = matched[:limit]
+		last := page[len(page)-1]
+		nextCursor = encodeKeysetCursor(order, last.At, last.ID)
 	} else {
-		end = len(matched)
+		page = matched
 	}
-	page := matched[offset:end]
 	out := make([]core.AgentEntryView, 0, len(page))
 	for _, entry := range page {
 		out = append(out, publicEntry(entry))
 	}
-	tool := "history_list"
-	if query != "" || sourceFilter != "" || !afterTime.IsZero() || !beforeTime.IsZero() || order == "asc" || nextCursor != "" {
-		tool = "query_transcripts"
+	tool := strings.TrimSpace(string(c.Request.Header.Peek("X-MCP-Tool")))
+	if tool == "" {
+		tool = "history_list"
 		if query != "" {
 			tool = "history_search"
 		}
@@ -165,10 +188,22 @@ func (s *Server) AgentSources(ctx context.Context, c *app.RequestContext) {
 		if sources[i].RecordCount != sources[j].RecordCount {
 			return sources[i].RecordCount > sources[j].RecordCount
 		}
-		return sources[i].Source < sources[j].Source
+		if sources[i].Source != sources[j].Source {
+			return sources[i].Source < sources[j].Source
+		}
+		return sources[i].SourceName < sources[j].SourceName
 	})
 	s.deps.MCPAudit(info, "list_transcript_sources", len(sources))
 	c.JSON(consts.StatusOK, core.AgentSourcesView{OK: true, Sources: sources})
+}
+
+func normalizeHistoryOrder(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "asc", "ascending":
+		return "asc"
+	default:
+		return "desc"
+	}
 }
 
 func parseOptionalTime(raw string) (time.Time, error) {
@@ -179,23 +214,28 @@ func parseOptionalTime(raw string) (time.Time, error) {
 	return time.Parse(time.RFC3339, raw)
 }
 
-func encodeCursor(offset int) string {
-	return base64.RawURLEncoding.EncodeToString([]byte("v1:" + strconv.Itoa(offset)))
+func encodeKeysetCursor(order string, at time.Time, id string) string {
+	payload := "v2|" + order + "|" + strconv.FormatInt(at.UTC().UnixNano(), 10) + "|" + id
+	return base64.RawURLEncoding.EncodeToString([]byte(payload))
 }
 
-func decodeCursor(raw string) (int, bool) {
+func decodeKeysetCursor(raw, expectedOrder string) (time.Time, string, bool) {
 	if raw == "" {
-		return 0, true
+		return time.Time{}, "", true
 	}
 	data, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil || !strings.HasPrefix(string(data), "v1:") {
-		return 0, false
+	if err != nil {
+		return time.Time{}, "", false
 	}
-	n, err := strconv.Atoi(strings.TrimPrefix(string(data), "v1:"))
-	if err != nil || n < 0 {
-		return 0, false
+	parts := strings.SplitN(string(data), "|", 4)
+	if len(parts) != 4 || parts[0] != "v2" || parts[1] != expectedOrder {
+		return time.Time{}, "", false
 	}
-	return n, true
+	ns, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		return time.Time{}, "", false
+	}
+	return time.Unix(0, ns).UTC(), parts[3], true
 }
 
 // AgentStats serves the cumulative counters (counts only, never content).

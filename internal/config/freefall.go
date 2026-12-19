@@ -48,6 +48,11 @@ func (c FreefallConfig) OverlayEnabled() bool {
 	return *c.Overlay
 }
 
+// NormalizeFreefall applies canonical defaults onto a copy-friendly receiver.
+func (c *Config) NormalizeFreefall() {
+	c.normalizeFreefall()
+}
+
 func (c *Config) normalizeFreefall() {
 	c.Freefall.Binary = strings.TrimSpace(c.Freefall.Binary)
 	if c.Freefall.Binary == "" {
@@ -56,9 +61,6 @@ func (c *Config) normalizeFreefall() {
 	c.Freefall.Mode = strings.ToLower(strings.TrimSpace(c.Freefall.Mode))
 	if c.Freefall.Mode == "" {
 		c.Freefall.Mode = DefaultFreefallMode
-	}
-	if c.Freefall.TimeoutSeconds == 0 {
-		c.Freefall.TimeoutSeconds = DefaultFreefallTimeout
 	}
 	if c.Freefall.Overlay == nil {
 		overlay := true

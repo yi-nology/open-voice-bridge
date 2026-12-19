@@ -2,10 +2,14 @@ package ui
 
 import (
 	"context"
+	"mime"
+	"regexp"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 )
+
+var sayallFilenameSanitizer = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
 
 // SayAllPresets returns the built-in 10-key presets (Codex, Claude Code, Chrome,
 // WeChat, CapCut, media, WPS, full-keyboard).
@@ -45,11 +49,17 @@ func (s *Server) ExportSayAllProfile(_ context.Context, c *app.RequestContext) {
 		return
 	}
 	profileID := string(c.Query("profile"))
-	data, err := s.deps.ExportSayAllProfile(profileID)
+	resolvedID, data, err := s.deps.ExportSayAllProfile(profileID)
 	if err != nil {
 		c.JSON(consts.StatusBadRequest, reply{OK: false, Error: err.Error()})
 		return
 	}
-	c.Response.Header.Set("Content-Disposition", `attachment; filename="`+profileID+`.sayall"`)
+	safeName := sayallFilenameSanitizer.ReplaceAllString(resolvedID, "-")
+	if safeName == "" {
+		safeName = "profile"
+	}
+	c.Response.Header.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
+		"filename": safeName + ".sayall",
+	}))
 	c.Data(consts.StatusOK, "application/json; charset=utf-8", data)
 }

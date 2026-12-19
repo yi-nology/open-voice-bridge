@@ -1,13 +1,11 @@
 package phone
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -296,9 +294,7 @@ func TestPairDoesNotHoldLockDuringPersist(t *testing.T) {
 	fifoDir := t.TempDir()
 	store.path = filepath.Join(fifoDir, "phone_tokens.json")
 	fifo := store.path + ".tmp"
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatalf("mkfifo: %v", err)
-	}
+	makeTestFIFO(t, fifo)
 	done := make(chan error, 1)
 	go func() {
 		code, _ := store.GeneratePairCode()
@@ -346,7 +342,7 @@ visible:
 		// The writer is parked on a FIFO, and fsync on a pipe is EINVAL. What
 		// this test guards is the lock discipline, proved above; the write's
 		// outcome on a pipe is not product behaviour.
-		if err != nil && !errors.Is(err, syscall.EINVAL) {
+		if err != nil && !isPipeSyncErr(err) {
 			t.Fatalf("pair B: %v", err)
 		}
 	case <-time.After(3 * time.Second):

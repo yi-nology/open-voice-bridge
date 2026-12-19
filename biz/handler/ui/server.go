@@ -40,7 +40,7 @@ type Deps struct {
 	DeleteKeymapProfile   func(context.Context, string) error
 	SayAllPresets         func() []config.SayAllPreset
 	ImportSayAllProfile   func(context.Context, []byte) (core.HelperResponse, error)
-	ExportSayAllProfile   func(string) ([]byte, error)
+	ExportSayAllProfile   func(string) (string, []byte, error)
 	ASRConfig             func(context.Context) config.ASRConfigView
 	UpdateASRConfig       func(context.Context, config.ASRConfig) error
 	TestASR               func(context.Context, string) []asr.Diagnostic

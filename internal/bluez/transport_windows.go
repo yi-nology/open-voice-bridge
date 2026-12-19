@@ -9,16 +9,20 @@ import (
 	"encoding/json"
 	"io"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/oekit/concurrency/async"
 	oeerrors "github.com/oekit/pkg/errors"
 )
 
 //go:embed winrt_bridge.ps1
 var winrtBridgeScript string
+
+const (
+	winRTConnectTimeout = 10 * time.Second
+	winRTCloseTimeout   = 2 * time.Second
+)
 
 // Transport drives Windows 10/11 WinRT BLE GATT (ATVV service ab5e0001) over
 // the embedded PowerShell WinRT helper with zero cgo or third-party modules.
@@ -77,36 +81,86 @@ func (t *Transport) Connect(ctx context.Context) error {
 		_ = stdin.Close()
 		return oeerrors.Wrap(err, "winrt stdout pipe")
 	}
+	var stderrBuf boundedBuf
+	cmd.Stderr = &stderrBuf
+
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		_ = stdout.Close()
 		return oeerrors.Wrap(err, "start winrt BLE bridge")
 	}
 
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		_ = stdin.Close()
+		_ = stdout.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+		t.doneOnce.Do(func() { close(t.done) })
+		return oeerrors.New("BLE transport already closed")
+	}
 	t.cmd = cmd
 	t.stdin = stdin
 	t.mu.Unlock()
 
 	readyCh := make(chan error, 1)
-	go t.pumpStdout(stdout, readyCh)
+	go t.pumpStdout(stdout, &stderrBuf, readyCh)
 
+	timer := time.NewTimer(winRTConnectTimeout)
+	defer timer.Stop()
 	select {
 	case err := <-readyCh:
 		if err != nil {
-			_ = t.Close(ctx)
+			_ = t.Close(context.Background())
 			return err
 		}
 		t.mu.Lock()
+		if t.closed {
+			t.mu.Unlock()
+			_ = t.Close(context.Background())
+			return oeerrors.New("BLE transport closed during connect")
+		}
 		t.connected = true
 		t.mu.Unlock()
 		return nil
+	case <-timer.C:
+		_ = t.Close(context.Background())
+		return oeerrors.New("winrt BLE connect timed out")
 	case <-ctx.Done():
-		_ = t.Close(ctx)
+		_ = t.Close(context.Background())
 		return ctx.Err()
 	}
 }
 
-func (t *Transport) pumpStdout(r io.Reader, readyCh chan<- error) {
+type boundedBuf struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *boundedBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.buf) < 2048 {
+		remain := 2048 - len(b.buf)
+		if len(p) > remain {
+			b.buf = append(b.buf, p[:remain]...)
+		} else {
+			b.buf = append(b.buf, p...)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *boundedBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(string(b.buf))
+}
+
+func (t *Transport) pumpStdout(r io.Reader, stderr *boundedBuf, readyCh chan<- error) {
 	sentReady := false
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 8192), 256*1024)
@@ -149,7 +203,11 @@ func (t *Transport) pumpStdout(r io.Reader, readyCh chan<- error) {
 		}
 	}
 	if !sentReady {
-		readyCh <- oeerrors.New("winrt BLE bridge exited before ready")
+		msg := "winrt BLE bridge exited before ready"
+		if detail := stderr.String(); detail != "" {
+			msg += ": " + detail
+		}
+		readyCh <- oeerrors.New(msg)
 	}
 	t.signalDisconnected()
 	t.mu.Lock()
@@ -183,42 +241,50 @@ func (t *Transport) SubscribeKeys(fn func(source string, data []byte)) error {
 }
 
 func (t *Transport) WriteTX(data []byte) error {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
 	t.mu.RLock()
 	stdin := t.stdin
 	connected := t.connected
+	closed := t.closed
 	t.mu.RUnlock()
-	if !connected || stdin == nil {
+	if !connected || closed || stdin == nil {
 		return oeerrors.New("BLE transport not connected")
 	}
-	t.writeMu.Lock()
-	defer t.writeMu.Unlock()
 	_, err := io.WriteString(stdin, encodeWinRTWriteTX(data)+"\n")
 	return err
 }
 
 func (t *Transport) Close(ctx context.Context) error {
+	t.writeMu.Lock()
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
+		t.writeMu.Unlock()
 		return nil
 	}
 	t.closed = true
+	t.connected = false
 	stdin := t.stdin
+	t.stdin = nil
 	cmd := t.cmd
 	t.mu.Unlock()
-
 	if stdin != nil {
-		t.writeMu.Lock()
 		_, _ = io.WriteString(stdin, "quit\n")
 		_ = stdin.Close()
-		t.writeMu.Unlock()
 	}
+	t.writeMu.Unlock()
+
 	if cmd != nil && cmd.Process != nil {
+		timer := time.NewTimer(winRTCloseTimeout)
 		select {
 		case <-t.done:
+		case <-timer.C:
+			_ = cmd.Process.Kill()
 		case <-ctx.Done():
 			_ = cmd.Process.Kill()
 		}
+		timer.Stop()
 	}
 	t.signalDisconnected()
 	return nil
@@ -257,7 +323,3 @@ func runWinRTList(ctx context.Context) ([]winRTDeviceInfo, error) {
 	}
 	return resp.Devices, nil
 }
-
-// Keep async import satisfied on Windows builds.
-var _ = async.GoSafe
-var _ = strconv.Itoa

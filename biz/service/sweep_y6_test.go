@@ -2,13 +2,11 @@ package service
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -92,9 +90,7 @@ func TestConfigSaveDoesNotHoldLockDuringDiskWrite(t *testing.T) {
 	dir := t.TempDir()
 	svc.path = filepath.Join(dir, "config.json")
 	fifo := svc.path + ".tmp"
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatalf("mkfifo: %v", err)
-	}
+	makeTestFIFO(t, fifo)
 
 	done := make(chan error, 1)
 	go func() {
@@ -125,7 +121,7 @@ func TestConfigSaveDoesNotHoldLockDuringDiskWrite(t *testing.T) {
 	defer func() { _ = reader.Close() }()
 	select {
 	case err := <-done:
-		if err != nil && !errors.Is(err, syscall.EINVAL) {
+		if err != nil && !isPipeSyncErr(err) {
 			t.Fatalf("apply: %v", err)
 		}
 	case <-time.After(3 * time.Second):

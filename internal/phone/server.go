@@ -49,6 +49,7 @@ type ServerConfig struct {
 	// Optional Freefall CLI bridge seams (colonelpanic8/freefall).
 	FreefallEnabled func() bool
 	FreefallRunning func() bool
+	FreefallStatus  func() (running, ready bool, lastReply string)
 	FreefallAction  func(ctx context.Context, action, text string) error
 	// Optional common-phrase picker seams (SayAll 常用语浮层).
 	Phrases     func() []PhraseItem

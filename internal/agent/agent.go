@@ -93,9 +93,12 @@ type Agent struct {
 	// ATVV keepalive & frame-stall watchdog state (GetSayAll/ATVVoice parity).
 	kaMu         sync.Mutex
 	kaStop       chan struct{}
+	kaClosed     bool
 	kaLastFrame  time.Time
 	micStreaming bool
 	onMicState   func(state string)
+	condMu       sync.Mutex
+	cond         *atvv.AudioConditioner
 
 	pipeline *speech.Pipeline
 	speechQ  serialQueue
@@ -441,7 +444,7 @@ func (a *Agent) Start(parent context.Context) error {
 
 func (a *Agent) Close(ctx context.Context) error {
 	a.stopPartialLoop()
-	a.stopAudioKeepAlive()
+	a.stopAudioKeepAliveAndMarkClosed()
 	a.closeOnce.Do(func() {
 		if a.cancel != nil {
 			a.cancel()
@@ -569,13 +572,18 @@ func (a *Agent) MicClose() error {
 	session := a.session
 	transport := a.transport
 	a.mu.Unlock()
-	a.releaseMic()
-	a.closeCapture()
 	if session == nil || transport == nil {
 		return oeerrors.New("ATVV remote not connected")
 	}
-	if closer, ok := session.(interface{ MicCloseCommand() []byte }); ok {
-		if err := transport.WriteTX(closer.MicCloseCommand()); err != nil {
+	a.stopAudioKeepAlive()
+	if s, ok := session.(*atvv.Session); ok {
+		s.CloseMic()
+	}
+	a.setMicStreaming(false)
+	a.releaseMic()
+	a.closeCapture()
+	if s, ok := session.(*atvv.Session); ok {
+		if err := transport.WriteTX(s.MicCloseCommand()); err != nil {
 			return oeerrors.Wrap(err, "MIC_CLOSE")
 		}
 	}
@@ -634,13 +642,17 @@ func (a *Agent) setMicStreaming(streaming bool) {
 }
 
 func (a *Agent) startAudioKeepAlive() {
-	a.stopAudioKeepAlive()
 	kaSec := a.cfg.ATVV.KeepAliveSeconds
 	ftSec := a.cfg.ATVV.FrameTimeoutSeconds
-	if kaSec <= 0 && ftSec <= 0 {
+	a.kaMu.Lock()
+	if a.kaStop != nil {
+		close(a.kaStop)
+		a.kaStop = nil
+	}
+	if a.kaClosed || (kaSec <= 0 && ftSec <= 0) {
+		a.kaMu.Unlock()
 		return
 	}
-	a.kaMu.Lock()
 	stop := make(chan struct{})
 	a.kaStop = stop
 	a.kaLastFrame = time.Now()
@@ -658,9 +670,7 @@ func (a *Agent) startAudioKeepAlive() {
 		ftTicker = time.NewTicker(time.Second)
 		ftCh = ftTicker.C
 	}
-	a.wg.Add(1)
 	async.GoSafe(func() {
-		defer a.wg.Done()
 		if kaTicker != nil {
 			defer kaTicker.Stop()
 		}
@@ -675,6 +685,12 @@ func (a *Agent) startAudioKeepAlive() {
 			case <-stop:
 				return
 			case <-kaCh:
+				a.kaMu.Lock()
+				stillActive := a.kaStop == stop
+				a.kaMu.Unlock()
+				if !stillActive {
+					return
+				}
 				a.mu.Lock()
 				sess := a.session
 				tr := a.transport
@@ -682,8 +698,8 @@ func (a *Agent) startAudioKeepAlive() {
 				if tr == nil || sess == nil {
 					continue
 				}
-				if kaSess, ok := sess.(interface{ KeepAliveCommand() []byte }); ok {
-					if cmd := kaSess.KeepAliveCommand(); len(cmd) > 0 {
+				if s, ok := sess.(*atvv.Session); ok {
+					if cmd := s.KeepAliveCommand(); len(cmd) > 0 {
 						if err := tr.WriteTX(cmd); err != nil {
 							log.Debug("ATVV keepalive failed", "err", err)
 						}
@@ -691,11 +707,24 @@ func (a *Agent) startAudioKeepAlive() {
 				}
 			case <-ftCh:
 				a.kaMu.Lock()
+				if a.kaStop != stop {
+					a.kaMu.Unlock()
+					return
+				}
 				idle := time.Since(a.kaLastFrame)
+				timedOut := idle >= ftDur
+				if timedOut {
+					a.kaStop = nil
+				}
 				a.kaMu.Unlock()
-				if idle >= ftDur {
+				if timedOut {
 					log.Warn("ATVV audio frame timeout; closing capture", "idle", idle.Round(time.Second))
-					a.stopAudioKeepAlive()
+					a.mu.Lock()
+					sess := a.session
+					a.mu.Unlock()
+					if s, ok := sess.(*atvv.Session); ok {
+						s.CloseMic()
+					}
 					a.releaseMic()
 					a.closeCapture()
 					a.setMicStreaming(false)
@@ -714,6 +743,17 @@ func (a *Agent) touchAudioFrame() {
 
 func (a *Agent) stopAudioKeepAlive() {
 	a.kaMu.Lock()
+	stop := a.kaStop
+	a.kaStop = nil
+	a.kaMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+}
+
+func (a *Agent) stopAudioKeepAliveAndMarkClosed() {
+	a.kaMu.Lock()
+	a.kaClosed = true
 	stop := a.kaStop
 	a.kaStop = nil
 	a.kaMu.Unlock()
@@ -838,13 +878,20 @@ func (a *Agent) markDisconnected() {
 	// The claim has to go here either way, or phones would find the microphone
 	// busy forever.
 	a.releaseMic()
-	a.setMicStreaming(false)
 	a.mu.Lock()
 	a.connected = false
 	a.ready = false
 	a.transport = nil
 	a.session = nil
 	a.mu.Unlock()
+	a.kaMu.Lock()
+	wasStreaming := a.micStreaming
+	a.micStreaming = false
+	cb := a.onMicState
+	a.kaMu.Unlock()
+	if cb != nil && wasStreaming {
+		cb("disconnected")
+	}
 }
 
 func (a *Agent) handleControl(data []byte) {
@@ -875,6 +922,13 @@ func (a *Agent) handleControl(data []byte) {
 		a.mu.Lock()
 		a.ready = true
 		a.mu.Unlock()
+		a.kaMu.Lock()
+		alreadyStreaming := a.micStreaming
+		cb := a.onMicState
+		a.kaMu.Unlock()
+		if !alreadyStreaming && cb != nil {
+			cb("connected")
+		}
 	case atvv.EventMicButton:
 		log.Info("ATVV mic button -> MIC_OPEN")
 		if transport != nil {
@@ -888,9 +942,12 @@ func (a *Agent) handleControl(data []byte) {
 		log.Info("audio stream started")
 		a.acquireMic()
 		a.resetDictation()
+		a.condMu.Lock()
+		a.cond = atvv.NewAudioConditioner(a.cfg.ATVV.GainDB, a.cfg.ATVV.LowpassHz, session.SampleRate())
+		a.condMu.Unlock()
 		a.startPartialLoop()
-		a.setMicStreaming(true)
 		a.startAudioKeepAlive()
+		a.setMicStreaming(true)
 	case atvv.EventAudioStartDup:
 		// The device started a new capture without our seeing an audio-stop, so
 		// the buffered samples belong to the previous sentence. Drain them here
@@ -898,6 +955,10 @@ func (a *Agent) handleControl(data []byte) {
 		// utterance (DOM-03).
 		log.Info("duplicate audio start -> closing the open capture")
 		a.closeCapture()
+		a.resetDictation()
+		a.condMu.Lock()
+		a.cond.Reset()
+		a.condMu.Unlock()
 		a.touchAudioFrame()
 	case atvv.EventAudioStop:
 		log.Info("audio stream stopped")
@@ -915,13 +976,19 @@ func (a *Agent) handleAudio(data []byte) {
 	if session == nil {
 		return
 	}
-	a.touchAudioFrame()
 	samples := session.HandleAudio(data)
 	if len(samples) == 0 {
 		return
 	}
+	a.touchAudioFrame()
 	if a.cfg.ATVV.GainDB > 0 || a.cfg.ATVV.LowpassHz > 0 {
-		samples = atvv.ConditionSamples(samples, a.cfg.ATVV.GainDB, a.cfg.ATVV.LowpassHz, session.SampleRate())
+		a.condMu.Lock()
+		if a.cond == nil {
+			a.cond = atvv.NewAudioConditioner(a.cfg.ATVV.GainDB, a.cfg.ATVV.LowpassHz, session.SampleRate())
+		}
+		cond := a.cond
+		a.condMu.Unlock()
+		samples = cond.Process(samples)
 	}
 	a.audioMu.Lock()
 	sink := a.audio

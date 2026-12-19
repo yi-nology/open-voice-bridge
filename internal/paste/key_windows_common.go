@@ -20,8 +20,27 @@ const (
 	vkRight   = 0x27
 	vkDown    = 0x28
 	vkDelete  = 0x2E
+	vkApps    = 0x5D // Context menu
 	vkLWin    = 0x5B
 	vkF1      = 0x70
+	vkF13     = 0x7C
+	vkMute    = 0xAD
+	vkVolDown = 0xAE
+	vkVolUp   = 0xAF
+	vkNextTrk = 0xB0
+	vkPrevTrk = 0xB1
+	vkPlayPau = 0xB3
+	vkOEM1    = 0xBA // ;:
+	vkOEMPlus = 0xBB // =+
+	vkOEMComm = 0xBC // ,<
+	vkOEMMin  = 0xBD // -_
+	vkOEMPer  = 0xBE // .>
+	vkOEM2    = 0xBF // /?
+	vkOEM3    = 0xC0 // `~
+	vkOEM4    = 0xDB // [{
+	vkOEM5    = 0xDC // \|
+	vkOEM6    = 0xDD // ]}
+	vkOEM7    = 0xDE // '"
 )
 
 // windowsKeyCombo translates a friendly combo string ("ctrl+c", "ctrl+shift+p",
@@ -41,15 +60,19 @@ func windowsKeyCombo(combo string) ([]uint16, bool) {
 		}
 	}
 	for _, mod := range parts[:len(parts)-1] {
-		switch strings.TrimSpace(mod) {
+		m := strings.TrimSpace(mod)
+		switch m {
 		case "ctrl", "control", "leftctrl", "rightctrl":
 			addMod(vkControl)
 		case "alt", "option", "leftalt", "rightalt":
 			addMod(vkMenu)
 		case "shift", "leftshift", "rightshift":
 			addMod(vkShift)
-		case "win", "super", "meta", "cmd", "leftmeta", "rightmeta":
+		case "win", "super", "meta", "leftmeta", "rightmeta":
 			addMod(vkLWin)
+		case "cmd", "command":
+			// Never fire Win+* (Win+R opens Run dialog); map macOS cmd to Ctrl on Windows.
+			addMod(vkControl)
 		default:
 			return nil, false
 		}
@@ -70,7 +93,7 @@ func windowsVKForKey(key string) (uint16, bool) {
 		return vkEscape, true
 	case "tab":
 		return vkTab, true
-	case "space":
+	case "space", " ":
 		return vkSpace, true
 	case "backspace":
 		return vkBack, true
@@ -92,14 +115,50 @@ func windowsVKForKey(key string) (uint16, bool) {
 		return vkLeft, true
 	case "right":
 		return vkRight, true
-	case "ctrl", "control":
+	case "ctrl", "control", "leftctrl", "rightctrl", "cmd", "command":
 		return vkControl, true
-	case "alt":
+	case "alt", "option", "leftalt", "rightalt":
 		return vkMenu, true
-	case "shift":
+	case "shift", "leftshift", "rightshift":
 		return vkShift, true
-	case "win", "super", "meta", "leftmeta":
+	case "win", "super", "meta", "leftmeta", "rightmeta":
 		return vkLWin, true
+	case "grave", "`":
+		return vkOEM3, true
+	case "menu", "apps":
+		return vkApps, true
+	case "volumeup":
+		return vkVolUp, true
+	case "volumedown":
+		return vkVolDown, true
+	case "mute":
+		return vkMute, true
+	case "playpause":
+		return vkPlayPau, true
+	case "nextsong":
+		return vkNextTrk, true
+	case "previoussong":
+		return vkPrevTrk, true
+	case ";":
+		return vkOEM1, true
+	case "=":
+		return vkOEMPlus, true
+	case ",":
+		return vkOEMComm, true
+	case "-":
+		return vkOEMMin, true
+	case ".":
+		return vkOEMPer, true
+	case "/":
+		return vkOEM2, true
+	case "[":
+		return vkOEM4, true
+	case `\`:
+		return vkOEM5, true
+	case "]":
+		return vkOEM6, true
+	case "'":
+		return vkOEM7, true
 	}
 	if len(key) == 1 {
 		c := key[0]

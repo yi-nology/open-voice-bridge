@@ -287,10 +287,13 @@ func RunAgent(opts AgentOptions) int {
 					Transcriber:         PhoneSpeech{Pipeline: ag.Speech(), Metrics: phoneMetrics},
 					Assets:              web.FS,
 					FreefallEnabled:     ffMgr.Enabled,
-					FreefallRunning:     func() bool { return ffMgr.Snapshot().Running },
-					FreefallAction:      ffBackend.Action,
-					Phrases:             func() []phone.PhraseItem { return buildPhonePhrases(svc.TextSnippets()) },
-					PastePhrase:         ag.InsertPhrase,
+					FreefallStatus: func() (bool, bool, string) {
+						snap := ffMgr.Snapshot()
+						return snap.Running, snap.Ready, snap.LastReply
+					},
+					FreefallAction: ffBackend.Action,
+					Phrases:        func() []phone.PhraseItem { return buildPhonePhrases(svc.TextSnippets()) },
+					PastePhrase:    ag.InsertPhrase,
 				})
 				RegisterPhoneMetrics(oekitmetrics.Registry, phoneMetrics, func() int {
 					return len(phoneServer.ConnectedDevices())

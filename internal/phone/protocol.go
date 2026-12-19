@@ -10,13 +10,15 @@ package phone
 type readyBody struct {
 	Type string `json:"type"` // "ready"
 
-	DeviceID        string `json:"device_id"`
-	Name            string `json:"name"`
-	MicAvailable    bool   `json:"mic_available"`
-	MaxAudioSeconds int    `json:"max_audio_seconds"`
-	AllowPower      bool   `json:"allow_power"`
-	FreefallEnabled bool   `json:"freefall_enabled,omitempty"`
-	FreefallRunning bool   `json:"freefall_running,omitempty"`
+	DeviceID          string `json:"device_id"`
+	Name              string `json:"name"`
+	MicAvailable      bool   `json:"mic_available"`
+	MaxAudioSeconds   int    `json:"max_audio_seconds"`
+	AllowPower        bool   `json:"allow_power"`
+	FreefallEnabled   bool   `json:"freefall_enabled,omitempty"`
+	FreefallRunning   bool   `json:"freefall_running,omitempty"`
+	FreefallReady     bool   `json:"freefall_ready,omitempty"`
+	FreefallLastReply string `json:"freefall_last_reply,omitempty"`
 }
 
 // pongBody answers the app's heartbeat, echoing its timestamp.

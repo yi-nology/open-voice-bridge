@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -70,9 +69,7 @@ func TestValidateDoesNotHoldLockDuringPersist(t *testing.T) {
 
 	store.path = filepath.Join(dir, "blocked.json")
 	fifo := store.path + ".tmp"
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatalf("mkfifo: %v", err)
-	}
+	makeTestFIFO(t, fifo)
 	done := make(chan struct{})
 	go func() {
 		store.Validate(raw)

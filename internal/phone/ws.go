@@ -38,19 +38,24 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	ffEnabled := s.cfg.FreefallEnabled != nil && s.cfg.FreefallEnabled()
-	ffRunning := s.cfg.FreefallRunning != nil && s.cfg.FreefallRunning()
+	var ffRunning, ffReady bool
+	var ffReply string
+	if s.cfg.FreefallStatus != nil {
+		ffRunning, ffReady, ffReply = s.cfg.FreefallStatus()
+	} else if s.cfg.FreefallRunning != nil {
+		ffRunning = s.cfg.FreefallRunning()
+	}
 	active.send(ctx, readyBody{
-		Type:            "ready",
-		DeviceID:        deviceID,
-		Name:            name,
-		MicAvailable:    s.transcriber != nil,
-		MaxAudioSeconds: s.maxSamples / core.SampleRate,
-		// Asked of the injector rather than copied from ServerConfig: the same
-		// object decides whether a press passes, so the page cannot advertise
-		// a key the channel would then deny (R5, ARC-12).
-		AllowPower:      s.injector.Allowed("power"),
-		FreefallEnabled: ffEnabled,
-		FreefallRunning: ffRunning,
+		Type:              "ready",
+		DeviceID:          deviceID,
+		Name:              name,
+		MicAvailable:      s.transcriber != nil,
+		MaxAudioSeconds:   s.maxSamples / core.SampleRate,
+		AllowPower:        s.injector.Allowed("power"),
+		FreefallEnabled:   ffEnabled,
+		FreefallRunning:   ffRunning,
+		FreefallReady:     ffReady,
+		FreefallLastReply: ffReply,
 	})
 	s.serveConn(ctx, conn, active)
 }
@@ -135,7 +140,7 @@ func (s *Server) handleControl(ctx context.Context, active *activeConn, data []b
 	case "end":
 		s.finishUtterance(ctx, active, false)
 	case "freefall":
-		s.handleFreefall(ctx, active, msg)
+		async.GoSafe(func() { s.handleFreefall(ctx, active, msg) })
 	case "phrase":
 		s.handlePhrase(ctx, active, msg)
 	default:

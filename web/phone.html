@@ -32,16 +32,16 @@
   <button id="talk" class="talk" type="button" hidden>按住说话</button>
   <p id="talk-note" class="sub" hidden>桌面端还没配置语音识别——配好识别引擎后，这里就能按住说话。</p>
 
-  <div id="freefall-box" style="margin:14px 0;padding:12px;border:1px solid rgba(255,255,255,.14);border-radius:12px" hidden>
-    <div class="row" style="justify-content:space-between;align-items:center;margin:0 0 8px">
-      <strong style="font-size:13px">AI 助手（Freefall）</strong>
-      <span id="freefall-status" class="sub">未启动</span>
+  <div id="freefall-box" class="freefall-box" hidden>
+    <div class="row freefall-head">
+      <strong class="freefall-title">AI 助手（Freefall）</strong>
+      <span id="freefall-status" class="sub freefall-status">未启动</span>
     </div>
-    <p id="freefall-reply" class="transcript" style="font-size:13px;margin:0 0 8px" hidden></p>
-    <div class="row" style="margin:0 0 6px">
-      <button id="ff-talk" type="button" style="flex:1" hidden>按住对 AI 说话</button>
+    <p id="freefall-reply" class="transcript freefall-reply" hidden></p>
+    <div class="row freefall-row">
+      <button id="ff-talk" type="button" class="ff-talk-btn" hidden>按住对 AI 说话</button>
     </div>
-    <div class="row" style="margin:0">
+    <div class="row freefall-row">
       <button id="ff-start" type="button">启动</button>
       <button id="ff-clear" type="button">清屏</button>
       <button id="ff-stop" type="button">停止</button>
@@ -70,13 +70,13 @@
   <p id="device-label" class="sub"></p>
 </section>
 
-<section id="phrases-sheet" class="panel" style="margin:0 12px 20px" hidden>
-  <div class="row" style="justify-content:space-between;align-items:center;margin:0 0 8px">
-    <strong style="font-size:13px">常用语</strong>
-    <button id="phrases-close" type="button" style="padding:4px 10px">关闭</button>
+<section id="phrases-sheet" class="panel phrases-sheet" hidden>
+  <div class="row phrases-head">
+    <strong class="freefall-title">常用语</strong>
+    <button id="phrases-close" type="button" class="phrases-close">关闭</button>
   </div>
-  <p class="sub" style="margin:0 0 8px">点一条直接上屏；遥控器也可按上/下移动，OK=第1条、左=第2条、上=第3条、右=第4条、下=第5条。</p>
-  <div id="phrases-list" style="display:flex;flex-direction:column;gap:6px"></div>
+  <p class="sub phrases-hint">点一条直接上屏；遥控器可用 OK / 左 / 上 / 右 / 下 快捷选 1–5 条，返回键关闭。</p>
+  <div id="phrases-list" class="phrases-list"></div>
 </section>
 
 <div id="toast" class="toast"></div>

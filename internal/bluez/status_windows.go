@@ -55,8 +55,12 @@ func Status(ctx context.Context, address string) (DeviceStatus, error) {
 }
 
 func Connect(ctx context.Context, address string) error {
-	t := New(address)
-	return t.Connect(ctx)
+	if _, err := macToUint64(address); err != nil {
+		return err
+	}
+	// Opening a second GATT session here would conflict with the agent's active
+	// WinRT bridge; validate address format and rely on the agent's transport.
+	return nil
 }
 
 func Disconnect(ctx context.Context, address string) error {

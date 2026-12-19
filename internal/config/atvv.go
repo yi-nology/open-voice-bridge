@@ -46,11 +46,11 @@ func (c Config) validateATVV() error {
 	if c.ATVV.LowpassHz != 0 && (c.ATVV.LowpassHz < 1000 || c.ATVV.LowpassHz > 7500) {
 		return oeerrors.Newf("atvv.lowpass_hz must be 0 or 1000..7500, got %d", c.ATVV.LowpassHz)
 	}
-	if c.ATVV.KeepAliveSeconds < 0 || c.ATVV.KeepAliveSeconds > 60 {
-		return oeerrors.Newf("atvv.keep_alive_seconds must be 0..60, got %d", c.ATVV.KeepAliveSeconds)
+	if c.ATVV.KeepAliveSeconds != 0 && (c.ATVV.KeepAliveSeconds < 3 || c.ATVV.KeepAliveSeconds > 60) {
+		return oeerrors.Newf("atvv.keep_alive_seconds must be 0 or 3..60, got %d", c.ATVV.KeepAliveSeconds)
 	}
-	if c.ATVV.FrameTimeoutSeconds < 0 || c.ATVV.FrameTimeoutSeconds > 30 {
-		return oeerrors.Newf("atvv.frame_timeout_seconds must be 0..30, got %d", c.ATVV.FrameTimeoutSeconds)
+	if c.ATVV.FrameTimeoutSeconds != 0 && (c.ATVV.FrameTimeoutSeconds < 2 || c.ATVV.FrameTimeoutSeconds > 30) {
+		return oeerrors.Newf("atvv.frame_timeout_seconds must be 0 or 2..30, got %d", c.ATVV.FrameTimeoutSeconds)
 	}
 	return nil
 }

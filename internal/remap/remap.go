@@ -93,6 +93,9 @@ func validateAction(action string) error {
 }
 
 func validateAtomicAction(action string) error {
+	if strings.Contains(action, "|") || strings.HasPrefix(action, "double(") || strings.HasPrefix(action, "long(") {
+		return oeerrors.Newf("nested or invalid gesture action %q", action)
+	}
 	switch action {
 	case "", "native", "noop":
 		return nil
@@ -152,10 +155,13 @@ func isTriggerCode(code int) bool {
 }
 
 func MacroTokenCodes(action string) ([]int, bool) {
-	if !strings.HasPrefix(action, "macro(") {
+	if !strings.HasPrefix(action, "macro(") || !strings.HasSuffix(action, ")") {
 		return nil, false
 	}
 	tokens := macroTokens(action)
+	if len(tokens) == 0 {
+		return nil, false
+	}
 	codes := make([]int, 0, len(tokens))
 	for _, token := range tokens {
 		code, ok := MacroTokens[token]
@@ -320,6 +326,9 @@ func splitSeqTokens(body string) []string {
 			depth++
 		case ')':
 			depth--
+			if depth < 0 {
+				return []string{body}
+			}
 		case ',':
 			if depth == 0 {
 				parts = append(parts, body[start:index])
@@ -429,8 +438,8 @@ func RewriteAgentActions(mapping map[string]string) (map[string]string, map[int]
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		action := mapping[key]
-		if !strings.HasPrefix(action, "seq(") {
+		action := strings.TrimSpace(mapping[key])
+		if !strings.HasPrefix(action, "seq(") || !strings.HasSuffix(action, ")") {
 			rewritten[key] = action
 			continue
 		}

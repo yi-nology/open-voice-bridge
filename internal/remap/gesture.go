@@ -4,6 +4,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	oeerrors "github.com/oekit/pkg/errors"
 )
 
 const (
@@ -38,18 +40,13 @@ func ParseGestureBinding(action string) (GestureBinding, error) {
 	}
 	if !strings.Contains(trimmed, "|") {
 		if kind, inner, ok := parseGestureWrapper(trimmed); ok {
-			switch kind {
-			case "double":
-				if err := validateAction(inner); err != nil {
-					return GestureBinding{}, err
-				}
-				return GestureBinding{Double: inner}, nil
-			case "long":
-				if err := validateAction(inner); err != nil {
-					return GestureBinding{}, err
-				}
-				return GestureBinding{Long: inner}, nil
+			if err := validateAtomicAction(inner); err != nil {
+				return GestureBinding{}, err
 			}
+			if kind == "double" {
+				return GestureBinding{Double: inner}, nil
+			}
+			return GestureBinding{Long: inner}, nil
 		}
 		return GestureBinding{Single: trimmed}, nil
 	}
@@ -61,24 +58,33 @@ func ParseGestureBinding(action string) (GestureBinding, error) {
 			continue
 		}
 		if kind, inner, ok := parseGestureWrapper(token); ok {
-			if err := validateAction(inner); err != nil {
+			if err := validateAtomicAction(inner); err != nil {
 				return GestureBinding{}, err
 			}
 			switch kind {
 			case "double":
+				if binding.Double != "" {
+					return GestureBinding{}, oeerrors.New("duplicate double() gesture")
+				}
 				binding.Double = inner
 			case "long":
+				if binding.Long != "" {
+					return GestureBinding{}, oeerrors.New("duplicate long() gesture")
+				}
 				binding.Long = inner
 			}
 			continue
 		}
-		if err := validateAction(token); err != nil {
+		if err := validateAtomicAction(token); err != nil {
 			return GestureBinding{}, err
+		}
+		if binding.Single != "" {
+			return GestureBinding{}, oeerrors.New("duplicate single gesture")
 		}
 		binding.Single = token
 	}
 	if binding.Single == "" && binding.Double == "" && binding.Long == "" {
-		return GestureBinding{}, validateAction(action)
+		return GestureBinding{}, oeerrors.New("empty gesture binding")
 	}
 	return binding, nil
 }
@@ -103,10 +109,13 @@ type keyGestureState struct {
 	longFired  bool
 	dblFired   bool
 	waitDouble bool
+	pressed    bool
+	gen        uint64
 }
 
 // GestureEngine runs per-key single/double/long timers and invokes emit(inner)
-// with the resolved action string. Safe for concurrent calls across keys.
+// with the resolved action string. Generation counters prevent ABA races when
+// a key is re-pressed or Reset() runs right as a timer fires.
 type GestureEngine struct {
 	mu       sync.Mutex
 	states   map[string]*keyGestureState
@@ -142,18 +151,26 @@ func (g *GestureEngine) Handle(key string, binding GestureBinding, value int) {
 	}
 }
 
-// Reset cancels all pending gesture timers (e.g. when entering capture mode).
+// Reset cancels all pending gesture timers and invalidates any in-flight timer
+// callbacks (called on keymap apply, capture enter/exit, and daemon Close).
 func (g *GestureEngine) Reset() {
 	g.mu.Lock()
-	for _, st := range g.states {
+	for k, st := range g.states {
+		st.gen++
+		st.pressed = false
+		st.waitDouble = false
+		st.longFired = false
+		st.dblFired = false
 		if st.longTimer != nil {
 			st.longTimer.Stop()
+			st.longTimer = nil
 		}
 		if st.dblTimer != nil {
 			st.dblTimer.Stop()
+			st.dblTimer = nil
 		}
+		delete(g.states, k)
 	}
-	g.states = map[string]*keyGestureState{}
 	g.mu.Unlock()
 }
 
@@ -164,8 +181,17 @@ func (g *GestureEngine) onPress(key string, binding GestureBinding) {
 		st = &keyGestureState{}
 		g.states[key] = st
 	}
+	// Deduplicate held-key autorepeat (value=1 without an intervening release)
+	// so holding a key does not reset longTimer or fire doublePress.
+	if st.pressed {
+		g.mu.Unlock()
+		return
+	}
+	st.pressed = true
 	st.binding = binding
 	st.longFired = false
+	st.gen++
+	myGen := st.gen
 
 	// Second press inside the double-tap window fires the double action now.
 	if st.waitDouble {
@@ -191,7 +217,7 @@ func (g *GestureEngine) onPress(key string, binding GestureBinding) {
 		st.longTimer = time.AfterFunc(longDelay, func() {
 			g.mu.Lock()
 			cur := g.states[key]
-			if cur == nil || cur.binding.Long == "" {
+			if cur == nil || cur.gen != myGen || !cur.pressed || cur.binding.Long == "" {
 				g.mu.Unlock()
 				return
 			}
@@ -215,10 +241,14 @@ func (g *GestureEngine) onPress(key string, binding GestureBinding) {
 func (g *GestureEngine) onRelease(key string) {
 	g.mu.Lock()
 	st := g.states[key]
-	if st == nil {
+	if st == nil || !st.pressed {
 		g.mu.Unlock()
 		return
 	}
+	st.pressed = false
+	st.gen++
+	myGen := st.gen
+
 	if st.longTimer != nil {
 		st.longTimer.Stop()
 		st.longTimer = nil
@@ -241,7 +271,7 @@ func (g *GestureEngine) onRelease(key string) {
 		st.dblTimer = time.AfterFunc(dblWin, func() {
 			g.mu.Lock()
 			cur := g.states[key]
-			if cur == nil || !cur.waitDouble {
+			if cur == nil || cur.gen != myGen || !cur.waitDouble {
 				g.mu.Unlock()
 				return
 			}

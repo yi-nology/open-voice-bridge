@@ -31,6 +31,13 @@ func TestParseGestureBinding(t *testing.T) {
 	if err := Validate(map[string]string{"home": "double(bogus)"}); err == nil {
 		t.Fatal("expected invalid inner action inside double() to fail")
 	}
+	// Regression: malformed gesture strings must return an error, never recurse
+	// infinitely or accept nested gestures.
+	for _, bad := range []string{"|", "||", " | ", "double(long(esc))", "esc | enter", "double(esc) | double(enter)"} {
+		if err := Validate(map[string]string{"home": bad}); err == nil {
+			t.Errorf("Validate(%q) succeeded, expected error", bad)
+		}
+	}
 }
 
 func TestGestureEngineSingleDoubleLong(t *testing.T) {
