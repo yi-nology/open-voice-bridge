@@ -18,13 +18,6 @@ type winRTEvent struct {
 	Msg  string `json:"msg,omitempty"`
 }
 
-type winRTDeviceInfo struct {
-	Address   string `json:"address"`
-	Name      string `json:"name"`
-	Connected bool   `json:"connected"`
-	Paired    bool   `json:"paired"`
-}
-
 // parseWinRTLine decodes one JSON line emitted by winrt_bridge.ps1.
 func parseWinRTLine(line string) (winRTEvent, []byte, error) {
 	var ev winRTEvent

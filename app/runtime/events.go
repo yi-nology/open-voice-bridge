@@ -119,9 +119,6 @@ func (e Events) Run(ctx context.Context) {
 			if e.BroadcastPicker != nil {
 				e.BroadcastPicker(ctx, at)
 			}
-			if e.BroadcastFreefall != nil {
-				// no-op; phrase picker uses its own optional callback below
-			}
 		case state := <-e.Microphone:
 			active, source, name := SpeakingLabel(state, e.Sources())
 			e.Publish(core.ListeningEvent{
