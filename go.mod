@@ -14,7 +14,7 @@ require (
 	github.com/oekit/hertz v0.19.3
 	github.com/oekit/logx v0.16.0
 	github.com/oekit/metrics v0.5.0
-	github.com/oekit/middleware v0.31.0
+	github.com/oekit/middleware v0.32.0
 	github.com/oekit/pkg v0.85.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
