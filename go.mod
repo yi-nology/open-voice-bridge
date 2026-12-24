@@ -11,11 +11,11 @@ require (
 	github.com/jezek/xgb v1.3.1
 	github.com/oekit/bootstrap v0.9.2
 	github.com/oekit/concurrency v0.55.0
-	github.com/oekit/hertz v0.22.2
+	github.com/oekit/hertz v0.22.3
 	github.com/oekit/logx v0.19.0
 	github.com/oekit/metrics v0.8.0
 	github.com/oekit/middleware v0.34.1
-	github.com/oekit/pkg v0.89.0
+	github.com/oekit/pkg v0.89.1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	golang.org/x/crypto v0.62.0
