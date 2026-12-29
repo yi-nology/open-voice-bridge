@@ -9,13 +9,13 @@ require (
 	github.com/coder/websocket v1.8.17
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/jezek/xgb v1.3.1
-	github.com/oekit/bootstrap v0.9.2
-	github.com/oekit/concurrency v0.55.0
-	github.com/oekit/hertz v0.22.3
-	github.com/oekit/logx v0.19.0
-	github.com/oekit/metrics v0.8.0
-	github.com/oekit/middleware v0.34.1
-	github.com/oekit/pkg v0.90.0
+	github.com/oekit/bootstrap v0.9.4
+	github.com/oekit/concurrency v0.55.2
+	github.com/oekit/hertz v0.22.4
+	github.com/oekit/logx v0.19.1
+	github.com/oekit/metrics v0.8.1
+	github.com/oekit/middleware v0.34.2
+	github.com/oekit/pkg v0.91.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	golang.org/x/crypto v0.62.0
@@ -36,10 +36,10 @@ require (
 	github.com/hertz-contrib/requestid v1.1.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
-	github.com/oekit/authx v0.24.0 // indirect
-	github.com/oekit/core v0.25.0 // indirect
+	github.com/oekit/authx v0.25.0 // indirect
+	github.com/oekit/core v0.25.2 // indirect
 	github.com/oekit/core/transport/hertzbridge v0.1.2 // indirect
-	github.com/oekit/registry v0.12.1 // indirect
+	github.com/oekit/registry v0.12.2 // indirect
 	github.com/oekit/tracing v0.11.0 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
