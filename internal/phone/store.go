@@ -85,7 +85,7 @@ const (
 // tickets, which are ephemeral by design).
 type Store struct {
 	mu        sync.Mutex
-	persistMu sync.Mutex // serialises disk writes; never held together with s.mu
+	persistMu sync.Mutex // serialises disk writes; s.mu may be taken briefly inside it to refresh the snapshot, never the reverse
 	path      string
 	cfg       Config
 	now       func() time.Time
@@ -158,8 +158,10 @@ func (s *Store) load() error {
 	return nil
 }
 
-// snapshotLocked copies the persisted view of the device set. Callers hold
-// s.mu only for this copy — the disk write happens in persistFlush (R8).
+// snapshotLocked copies the persisted view of the device set. It runs under
+// s.mu inside persistFlush (after persistMu is held) so the copy is always the
+// latest committed state — never a stale view a caller took earlier (#44). Only
+// this copy runs under s.mu; the disk write happens without it (R8).
 func (s *Store) snapshotLocked() []persistedDevice {
 	items := make([]persistedDevice, 0, len(s.devices))
 	for _, device := range s.devices {
@@ -174,12 +176,29 @@ func (s *Store) snapshotLocked() []persistedDevice {
 	return items
 }
 
-// persistFlush writes the device set to disk. It must be called without s.mu
-// held: the write is serialised by persistMu so concurrent commits cannot
-// interleave, and a slow disk cannot freeze Authenticate (CON-08).
-func (s *Store) persistFlush(items []persistedDevice) error {
+// persistGate, when non-nil, runs at the top of persistFlush before the
+// serialising lock is taken. Tests install it to park one writer outside
+// persistMu and prove the flush refreshes the snapshot once it holds the lock
+// (#44: a caller-held snapshot must never reach the disk). Always nil in
+// production.
+var persistGate func()
+
+// persistFlush writes the current device set to disk. It must be called
+// without s.mu held: the write is serialised by persistMu so concurrent
+// commits cannot interleave, and a slow disk cannot freeze Authenticate
+// (CON-08). The snapshot is taken under s.mu *after* persistMu is acquired —
+// never handed in by the caller — so the last flush always lands the newest
+// committed state; a snapshot captured before the lock could be overtaken by a
+// newer writer and roll the disk back (#44: lost tokens, resurrected revokes).
+func (s *Store) persistFlush() error {
+	if gate := persistGate; gate != nil {
+		gate()
+	}
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
+	s.mu.Lock()
+	items := s.snapshotLocked()
+	s.mu.Unlock()
 	data, err := json.MarshalIndent(items, "", "  ")
 	if err != nil {
 		return err
@@ -288,9 +307,8 @@ func (s *Store) Pair(code, name, ip string) (deviceID, token string, err error) 
 		tokenHash: hash,
 	}
 	s.tokens[hash] = deviceID
-	items := s.snapshotLocked()
 	s.mu.Unlock()
-	if err := s.persistFlush(items); err != nil {
+	if err := s.persistFlush(); err != nil {
 		s.mu.Lock()
 		delete(s.devices, deviceID)
 		delete(s.tokens, hash)
@@ -409,9 +427,8 @@ func (s *Store) Revoke(deviceID string) error {
 			delete(s.tickets, value)
 		}
 	}
-	items := s.snapshotLocked()
 	s.mu.Unlock()
-	if err := s.persistFlush(items); err != nil {
+	if err := s.persistFlush(); err != nil {
 		s.mu.Lock()
 		s.devices[deviceID] = device
 		s.tokens[device.tokenHash] = deviceID
@@ -433,9 +450,8 @@ func (s *Store) Rename(deviceID, name string) error {
 		return oeerrors.Newf("unknown device %q", deviceID)
 	}
 	device.Name = name
-	items := s.snapshotLocked()
 	s.mu.Unlock()
-	return s.persistFlush(items)
+	return s.persistFlush()
 }
 
 // DeviceName returns the display name for a paired device id, or "" if unknown.
