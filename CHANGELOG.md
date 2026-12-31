@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.2 — 2026-12-31
+
+- Fixed: persistence no longer rolls back to a stale snapshot when `Pair` /
+  `Revoke` / `Rename` overlap (#44). `persistFlush` used to write the snapshot
+  the caller took before acquiring `persistMu`, so a slower writer could
+  overwrite the disk with older state — losing a newly paired device's token,
+  or resurrecting a revoked device. `persistFlush` now takes `persistMu`, briefly
+  grabs `s.mu` to rebuild `snapshotLocked()`, releases `s.mu`, and only then
+  writes the latest in-memory state to disk; the lock order stays
+  `persistMu` → `s.mu` and CON-08 (no disk I/O under `s.mu`) still holds.
+
+- Internal: deterministic concurrency regressions in
+  `internal/phone/persist_concurrency_test.go` — a `persistGate` test hook
+  parks writer A before `persistMu` (no sleeps) and asserts
+  `TestConcurrentPersistWritesLatestState` keeps both devices and
+  `TestStaleFlushDoesNotResurrectRevokedDevice` does not revive a revoked one.
+
 ## 0.3.1 — 2026-12-13
 
 - Fixed: the Go toolchain floor moves to 1.27.5 — the Vuln check job on main
